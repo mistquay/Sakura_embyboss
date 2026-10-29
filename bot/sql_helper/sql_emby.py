@@ -26,6 +26,16 @@ class Emby(Base):
     iv = Column(Integer, default=0)
     ch = Column(DateTime, nullable=True)
 
+
+def sql_managed_emby_ids():
+    """读取主服两类托管账号 ID；查询失败必须抛出，不能当成空名单。"""
+    from bot.sql_helper.sql_emby2 import Emby2
+
+    with Session() as session:
+        rows = session.query(Emby.embyid).union(session.query(Emby2.embyid)).all()
+        return {row[0] for row in rows if row[0]}
+
+
 def sql_add_emby(tg: int):
     """
     添加一条emby记录，如果tg已存在则忽略
