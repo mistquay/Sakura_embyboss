@@ -120,41 +120,43 @@ class Uplaysinfo:
                 continue
 
             elif e.lv == 'c':
+                last_activity = user.get("LastActivityDate")
+                if not last_activity:
+                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 缺少 LastActivityDate，跳过删除")
+                    continue
                 try:
-                    ac_date = convert_to_beijing_time(user["LastActivityDate"])
-                except KeyError:
-                    ac_date = "None"
-                finally:
-                    if ac_date == "None" or ac_date + timedelta(days=15) < now:
-                        if await emby.emby_del(emby_id=e.embyid):
-                            sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
-                                            cr=None, ex=None)
-                            tem_deluser()
-                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
-                            LOGGER.info(f"【活跃检测】- 删除账户 {user['Name']} #id{e.tg}")
-                        else:
-                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
-                            LOGGER.info(f"【活跃检测】- 删除账户失败 {user['Name']} #id{e.tg}")
+                    ac_date = convert_to_beijing_time(last_activity)
+                except (TypeError, ValueError):
+                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 的 LastActivityDate 无法解析，跳过删除")
+                    continue
+                if ac_date + timedelta(days=15) < now:
+                    if await emby.emby_del(emby_id=e.embyid):
+                        sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
+                                        cr=None, ex=None)
+                        tem_deluser()
+                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
+                        LOGGER.info(f"【活跃检测】- 删除账户 {user['Name']} #id{e.tg}")
+                    else:
+                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
+                        LOGGER.info(f"【活跃检测】- 删除账户失败 {user['Name']} #id{e.tg}")
             elif e.lv == 'b':
+                last_activity = user.get("LastActivityDate")
+                if not last_activity:
+                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 缺少 LastActivityDate，跳过禁用")
+                    continue
                 try:
-                    ac_date = convert_to_beijing_time(user["LastActivityDate"])
-                    
-                    # print(e.name, ac_date, now)
-                    if ac_date + timedelta(days=activity_check_days) < now:
-                        if await emby.emby_change_policy(emby_id=user["Id"], disable=True):
-                            sql_update_emby(Emby.embyid == user["Id"], lv='c')
-                            msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
-                            LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：{activity_check_days}天未活跃")
-                        else:
-                            msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
-                            LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：禁用失败啦！检查emby连通性")
-                except KeyError:
+                    ac_date = convert_to_beijing_time(last_activity)
+                except (TypeError, ValueError):
+                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 的 LastActivityDate 无法解析，跳过禁用")
+                    continue
+
+                if ac_date + timedelta(days=activity_check_days) < now:
                     if await emby.emby_change_policy(emby_id=user["Id"], disable=True):
                         sql_update_emby(Emby.embyid == user["Id"], lv='c')
-                        msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} 注册后未活跃，禁用\n\n"
-                        LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：注册后未活跃禁用")
+                        msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
+                        LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：{activity_check_days}天未活跃")
                     else:
-                        msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} 注册后未活跃，禁用失败啦！检查emby连通性\n\n"
+                        msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
                         LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：禁用失败啦！检查emby连通性")
         msg += '**活跃检测结束**\n'
         n = 1000

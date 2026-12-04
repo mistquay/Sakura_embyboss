@@ -86,10 +86,10 @@ class PlaybackStatsMixin:
             )
             if result.success and result.data:
                 rows = result.data.get("results", [])
+                row_shape = len(rows[0]) if rows and isinstance(rows[0], (list, tuple)) else 0
                 LOGGER.debug(
-                    "FYMS legacy user activity query succeeded: method=%s rows=%d",
-                    method or "user",
-                    len(rows),
+                    f"FYMS legacy user activity query succeeded: "
+                    f"method={method or 'user'} rows={len(rows)} row_shape={row_shape}"
                 )
                 return rows
             LOGGER.error(f"FYMS legacy user activity query failed: {result.error}")
