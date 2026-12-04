@@ -50,18 +50,50 @@ class PlaybackStatsMixin:
             params["offset"] += len(data["items"])
 
     async def emby_cust_commit(self, emby_id=None, days=7, method=None):
-        """Preserve the old method's row layout without submitting custom SQL."""
+        """Return the legacy Bot report shape through FYMS's fixed templates.
+
+        FYMS keeps this endpoint for older Bot versions. The server parses the
+        submitted report shape and executes a fixed parameterized query, so the
+        SQL text is never executed as client-supplied SQL.
+        """
         try:
-            rows = await self._stats_get("/emby/Stats/UserActivity", self._stats_window(days))
+            end = datetime.now(BEIJING).replace(microsecond=0)
+            start = end - timedelta(days=int(days))
+            start_text = start.strftime("%Y-%m-%d %H:%M:%S")
+            end_text = end.strftime("%Y-%m-%d %H:%M:%S")
+            duration = "SUM(PlayDuration - PauseDuration)"
             if method == "sp":
-                rows.sort(key=lambda row: (-row["total_play_time"], row["user_id"]))
-                return [[row["user_name"], row["total_play_time"]] for row in rows]
-            user_id = str(UUID(emby_id))
-            for row in rows:
-                if row["user_id"] == user_id:
-                    last_seen = self._stats_local_time(row["last_seen"])
-                    return [[last_seen.strftime("%Y-%m-%d %H:%M:%S"), row["total_play_time"] // 60]]
-            return []
+                query = (
+                    "SELECT UserId, " + duration + " AS WatchTime "
+                    "FROM PlaybackActivity "
+                    f"WHERE DateCreated >= '{start_text}' AND DateCreated < '{end_text}' "
+                    "GROUP BY UserId ORDER BY WatchTime DESC"
+                )
+            else:
+                user_id = str(UUID(emby_id))
+                query = (
+                    "SELECT MAX(DateCreated) AS LastLogin, " + duration + " / 60 AS WatchTime "
+                    "FROM PlaybackActivity "
+                    f"WHERE UserId = '{user_id}' "
+                    f"AND DateCreated >= '{start_text}' AND DateCreated < '{end_text}' "
+                    "GROUP BY UserId"
+                )
+
+            result = await self._request(
+                "POST",
+                "/emby/user_usage_stats/submit_custom_query",
+                json={"CustomQueryString": query, "ReplaceUserId": True},
+            )
+            if result.success and result.data:
+                rows = result.data.get("results", [])
+                LOGGER.debug(
+                    "FYMS legacy user activity query succeeded: method=%s rows=%d",
+                    method or "user",
+                    len(rows),
+                )
+                return rows
+            LOGGER.error(f"FYMS legacy user activity query failed: {result.error}")
+            return None
         except Exception as exc:
             LOGGER.error(f"FYMS user activity query failed: {exc}")
             return None
