@@ -14,14 +14,21 @@ from bot.func_helper.filters import admins_on_filter
 
 async def get_user_input(msg):
     await msg.delete()
-    gm = msg.sender_chat.title if msg.sender_chat else f'管理员 [{msg.from_user.first_name}](tg://user?id={msg.from_user.id})'
+    if msg.sender_chat:
+        gm = msg.sender_chat.title
+    elif msg.from_user:
+        gm = f'管理员 [{msg.from_user.first_name}](tg://user?id={msg.from_user.id})'
+    else:
+        gm = '管理员'
     if msg.reply_to_message is None:
         try:
             chatid = int(msg.command[1])
         except (IndexError, KeyError, ValueError, AttributeError):
             return None, gm
     else:
-        chatid = msg.reply_to_message.sender_chat.id
+        # 回复的是普通用户消息时没有 sender_chat，不能当作皮套频道处理
+        reply_chat = msg.reply_to_message.sender_chat
+        chatid = reply_chat.id if reply_chat else None
     return chatid, gm
 
 
@@ -64,13 +71,22 @@ def _is_channel_sender_message(_, __, message):
     return not (forwarded_chat or message.from_user or not config.fuxx_pitao)
 
 
+def _is_foreign_channel_sender(_, __, message):
+    # 频道帖子（chat.type == CHANNEL）在 Pyrofork 里不设置 sender_chat，空消息连 chat 都没有；
+    # 只有以频道身份发言、且不是本群（匿名管理员）或白名单频道的消息才算皮套人。
+    sender_chat = message.sender_chat
+    chat = message.chat
+    if sender_chat is None or chat is None:
+        return False
+    return sender_chat.id != chat.id and sender_chat.id not in w_anti_channel_ids
+
+
 custom_message_filter = filters.create(_is_channel_sender_message)
-custom_chat_filter = filters.create(
-    lambda _, __,
-           message: True if message.sender_chat.id != message.chat.id and message.sender_chat.id not in w_anti_channel_ids else False)
+custom_chat_filter = filters.create(_is_foreign_channel_sender)
 
 
-@bot.on_message(custom_message_filter & custom_chat_filter & filters.group)
+# filters.group 放最前：组合过滤器从左到右短路，频道帖子和私聊消息不再进入自定义过滤器
+@bot.on_message(filters.group & custom_message_filter & custom_chat_filter)
 async def fuxx_pitao(_, msg):
     # 如果开启了狙杀皮套人功能
     # if config.fuxx_pitao:

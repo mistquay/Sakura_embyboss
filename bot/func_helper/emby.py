@@ -78,10 +78,14 @@ def pwd_policy(embyid: str, stats: bool = False, new: str = None) -> Dict[str, A
 
 class EmbyApiResult:
     """API 结果统一封装"""
-    def __init__(self, success: bool, data: Any = None, error: str = None):
+    def __init__(self, success: bool, data: Any = None, error: str = None,
+                 status: Optional[int] = None, reason: Optional[str] = None):
         self.success = success
         self.data = data
         self.error = error
+        # HTTP 状态码与服务端返回的 reason（FYMS 的 403 会带 reason，如 online_playback_denied）
+        self.status = status
+        self.reason = reason
     
     def __bool__(self):
         return self.success
@@ -189,16 +193,21 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
                             return EmbyApiResult(False, error="认证失败，请检查API密钥")
                         elif response.status == 403:
                             detail = ""
+                            reason = None
                             try:
                                 payload = await response.json()
                                 if isinstance(payload, dict):
                                     detail = payload.get("message") or payload.get("error") or ""
+                                    reason = payload.get("reason") or None
                             except (ValueError, aiohttp.ContentTypeError):
                                 pass
                             error = "权限不足 (HTTP 403)"
                             if detail:
                                 error += f": {str(detail)[:240]}"
-                            return EmbyApiResult(False, error=error)
+                            if reason:
+                                error += f" (reason={str(reason)[:80]})"
+                            return EmbyApiResult(False, error=error, status=403,
+                                                 reason=str(reason) if reason else None)
                         else:
                             error_msg = f"HTTP {response.status}"
                             try:
@@ -838,6 +847,10 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
                 else:
                     LOGGER.warning(f"项目无演员信息: {item_id}")
                     return False, {'error': "🤕Emby 服务器返回数据为空!"}
+            elif result.status == 403 and (result.reason or "").startswith("online_"):
+                # FYMS 在线条目（投影）拒绝 API key 读取，属于预期内情况，不刷 ERROR
+                LOGGER.debug(f"在线条目不提供演员信息，跳过: {item_id} - {result.error}")
+                return False, {'error': f"🤕在线条目不提供演员信息: {result.error}"}
             else:
                 LOGGER.error(f"获取演员信息失败: {item_id} - {result.error}")
                 return False, {'error': f"🤕Emby 服务器连接失败: {result.error}"}

@@ -8,6 +8,14 @@ import json
 
 router = APIRouter()
 
+# FYMS 在线条目（CMS 在线媒体投影）的 ID 前缀，与 FYMS online.ParseProjectedID 一致
+_ONLINE_PROJECTED_ID_PREFIX = "a07e000"
+
+
+def is_online_projected_id(item_id: str) -> bool:
+    """FYMS 在线条目 ID 形如 a07e000X-...，本地条目不会用这个前缀"""
+    return isinstance(item_id, str) and item_id[:7].lower() == _ONLINE_PROJECTED_ID_PREFIX
+
 async def send_update_notification_to_user(tg_id: int, message: str):
     """发送通知到指定用户"""
     try:
@@ -68,10 +76,19 @@ async def check_and_notify_person_update(item_data: dict):
         if not item_id:
             return
             
-        # 获取演员信息
-        success, people_list = await emby.item_id_people(item_id=item_id)
-        if not success:
+        # 获取演员信息：webhook 载荷自带 People 时直接用（FYMS 在线电影的入库通知会附带），
+        # 在线条目没带 People 说明没有演员，且 FYMS 不允许 API key 回查在线条目详情，直接跳过；
+        # 只有本地条目才回查 Emby 接口。
+        payload_people = item_data.get("People")
+        if isinstance(payload_people, list) and payload_people:
+            people_list = payload_people
+        elif is_online_projected_id(item_id):
+            LOGGER.debug(f"在线条目载荷未附带演员信息，跳过演员通知: {item_id}")
             return
+        else:
+            success, people_list = await emby.item_id_people(item_id=item_id)
+            if not success:
+                return
         session = Session()
         try:
             for person in people_list:
@@ -131,7 +148,8 @@ async def send_new_media_notification(item_data: dict):
             # 检查是否需要发送剧集更新通知
             await check_and_notify_series_update(item_data)
             return
-        LOGGER.info(f"已发送新媒体通知: {item_name}")
+        # 这里只做收藏用户的演员通知检查，并不群发新媒体消息；实际发出的通知各自另有 INFO 日志
+        LOGGER.debug(f"新媒体收藏通知检查完成: {item_name}")
     except Exception as e:
         LOGGER.error(f"发送新媒体通知失败: {str(e)}")
 
