@@ -109,6 +109,9 @@ curl -i "https://bot.example.com/pay/notify?out_trade_no=test"
 - 库存：不填为不限；下单时预占，取消 / 超时退回。取消或超时后才付款：照常开通；库存已被买光的转人工（"需人工处理"列表里能看到，加库存后点"重试开通"）。
 - 限流：每人同时 1 笔待支付（再点购买会删掉旧二维码、重发同一订单的码）；60 秒内 1 单；每小时 5 单。
 - 二维码：取消、超时、付款成功、重复点购买时都会删除旧二维码；删不掉（超过 48 小时）时换成"已失效"占位图并去掉按钮。尽力而为，失败只记日志。
+- 取消 / 关单 / 超时前都会先向网关查一次：已付款就直接开通；网关显示已付但金额或商户号对不上时**不关单**，留在"需人工处理"；网关查不通时照样关单（关单后 24 小时内对账继续查，迟到的付款不会丢）。
+- "需人工处理"列表第一版只能处理（重试开通、补单、关单），不能手动标记"已处理"后隐藏。
+- 总开关关闭时对账任务空转，已付款未开通订单的自动重试也会暂停；重新打开后继续。
 
 ## 6. 0.01 元测试商品联调清单
 
@@ -143,12 +146,24 @@ curl -i "https://bot.example.com/pay/notify?out_trade_no=test"
 
 联调时需要核实（模拟网关无法验证）：网关是否接受 `clientip=127.0.0.1`；查单接口返回里是否带 `pid`（不带的话对账不会补单，只能靠回调和手动补单）；回调是 GET 还是 POST（两种都支持）。
 
-## 7. 回滚
+## 7. 本地测试
+
+```bash
+pip install -r requirements-dev.txt           # Windows 上去掉 uvloop
+python -m pytest -q tests                      # SQLite；并发到账用例会跳过
+PAY_TEST_DB_URL="mysql+pymysql://root:<pwd>@127.0.0.1:3306/paytest?charset=utf8mb4" python -m pytest -q tests  # 只能指向测试库
+python scripts/check_full_import.py
+python scripts/test_renew_code_regression.py
+# 迁移：在放着临时 config.json（db_* 指向测试库）的目录里运行
+PYTHONPATH=<仓库根> python <仓库根>/scripts/pay_mysql_migration_check.py
+```
+
+## 8. 回滚
 
 - 代码回滚到上线前版本即可；两张新表留在库里不影响旧代码。
 - 不要随手执行 `alembic downgrade 20260830_04`：它会删除 `pay_product`、`pay_order`，订单记录会丢失。
 - 临时停用：在"💳 支付设置"关闭总开关。已付款但未开通的订单仍可在管理端处理。
 
-## 8. 第二期（这次没做）
+## 9. 第二期（这次没做）
 
 退款标记、收入统计、到账通知管理群、多渠道、升级。
