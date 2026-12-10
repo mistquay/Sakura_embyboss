@@ -136,6 +136,11 @@ class GroupFilterTests(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertIn("请先加入授权群组", update.alerts[0][0])
 
+    def test_owner_filter_rejects_admins_and_users(self):
+        self.assertTrue(run(filters_module.owner_filter(None, None, FakeUpdate(1))))
+        self.assertFalse(run(filters_module.owner_filter(None, None, FakeUpdate(9))))
+        self.assertFalse(run(filters_module.owner_filter(None, None, FakeUpdate(100))))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

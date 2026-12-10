@@ -69,6 +69,7 @@ red_envelope = config.red_envelope
 moviepilot = config.moviepilot
 auto_update = config.auto_update
 api = config.api
+pay = config.pay
 save_config()
 
 LOGGER.info("配置文件加载完毕")
@@ -130,6 +131,8 @@ admin_p = user_p + [
     BotCommand("xsext", "体验服续期 [管理]"),
     BotCommand("xsrm", "删除体验服账号 [管理]"),
     BotCommand("xscrn", "开体验服续期码 [管理]"),
+    BotCommand("pay_order", "查付费订单：订单号或TG ID [管理]"),
+    BotCommand("pay_orders", "付费订单列表：状态 日期 [管理]"),
 ]
 
 owner_p = admin_p + [

@@ -1,0 +1,333 @@
+"""
+付费商品表 pay_product 与订单表 pay_order 的模型，以及商品的增删改查。订单的查询和状态迁移见 sql_pay_order.py。
+
+约定：
+- 时间一律用 Bot 进程本地时间 datetime.now()（与 emby 表 cr/ex、定时任务一致），不用数据库 NOW()。
+- 金额一律 Decimal / DECIMAL(10,2)。MySQL 5.7 没有 CHECK 约束，金额、库存、限购的合法性在这里的代码里校验。
+- 商品 days 为空表示「永久」：开通时把到期时间设成 PERMANENT_EX（2099 年），没有别的特殊待遇。
+- 库存 stock 为空表示不限；下单时用条件 UPDATE（stock > 0 才减）预占，取消/超时退回。
+"""
+from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import List, Optional
+
+from sqlalchemy import BigInteger, Column, DateTime, Index, Integer, Numeric, String, Text, func, update
+
+from bot import LOGGER
+from bot.sql_helper import Base, Session
+
+KIND_REGISTER = "register"
+KIND_RENEW = "renew"
+KIND_ANY = "any"
+PRODUCT_KINDS = (KIND_REGISTER, KIND_RENEW, KIND_ANY)
+KIND_NAMES = {KIND_REGISTER: "注册", KIND_RENEW: "续期", KIND_ANY: "通用"}
+
+# 订单的开通动作（下单时按用户有没有账号确定）
+ACTION_REGISTER = "register"
+ACTION_RENEW = "renew"
+ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW)
+
+STATUS_PENDING = "pending"
+STATUS_PAID = "paid"
+STATUS_FULFILLED = "fulfilled"
+STATUS_CANCELLED = "cancelled"
+STATUS_EXPIRED = "expired"
+STATUS_FAILED = "failed"
+ORDER_STATUSES = (STATUS_PENDING, STATUS_PAID, STATUS_FULFILLED, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED)
+STATUS_NAMES = {
+    STATUS_PENDING: "待支付", STATUS_PAID: "已付款", STATUS_FULFILLED: "已完成",
+    STATUS_CANCELLED: "已取消", STATUS_EXPIRED: "已过期", STATUS_FAILED: "下单失败",
+}
+# 这些状态的订单之后收到付款时照常转为 paid（钱已收到，不能丢单）
+LATE_PAYABLE_STATUSES = (STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED)
+# 计入「每人限购」的状态
+LIMIT_COUNTED_STATUSES = (STATUS_PENDING, STATUS_PAID, STATUS_FULFILLED)
+
+PERMANENT_EX = datetime(2099, 12, 31, 23, 59, 59)
+
+CENT = Decimal("0.01")
+MAX_PRICE = Decimal("99999999.99")
+NAME_MAX_LEN = 64
+DESC_MAX_LEN = 255
+
+
+class PayProduct(Base):
+    __tablename__ = "pay_product"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(64), nullable=False)
+    kind = Column(String(16), nullable=False)
+    days = Column(Integer, nullable=True)  # 空 = 永久
+    price = Column(Numeric(10, 2), nullable=False)
+    stock = Column(Integer, nullable=True)  # 空 = 不限
+    per_user_limit = Column(Integer, nullable=True)  # 空 = 不限
+    enabled = Column(Integer, nullable=False, default=0, server_default="0")
+    sort = Column(Integer, nullable=False, default=0, server_default="0")
+    description = Column(String(255), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=True)
+
+    @property
+    def permanent(self) -> bool:
+        return self.days is None
+
+    def __repr__(self):
+        return f"<PayProduct {self.id} {self.name!r} kind={self.kind} days={self.days} price={self.price}>"
+
+
+class PayOrder(Base):
+    __tablename__ = "pay_order"
+    __table_args__ = (
+        Index("ix_pay_order_tg_created", "tg", "created_at"),
+        Index("ix_pay_order_status_created", "status", "created_at"),
+        Index("ix_pay_order_product_tg", "product_id", "tg"),
+    )
+    out_trade_no = Column(String(64), primary_key=True, autoincrement=False)
+    tg = Column(BigInteger, nullable=False)
+    product_id = Column(Integer, nullable=False)
+    # 商品快照：之后改价、改时长不影响已下的订单
+    product_name = Column(String(64), nullable=False)
+    product_kind = Column(String(16), nullable=False)
+    action = Column(String(16), nullable=False)
+    days = Column(Integer, nullable=True)  # 空 = 永久
+    amount = Column(Numeric(10, 2), nullable=False)
+    status = Column(String(16), nullable=False, default=STATUS_PENDING)
+    stock_reserved = Column(Integer, nullable=False, default=0, server_default="0")
+    trade_no = Column(String(64), nullable=True)
+    pay_type = Column(String(16), nullable=True)
+    pay_kind = Column(String(16), nullable=True)  # 网关返回 payurl / qrcode / urlscheme
+    pay_value = Column(Text, nullable=True)
+    # 二维码消息定位：取消、超时、付款成功、重复点购买时删除
+    chat_id = Column(BigInteger, nullable=True)
+    qr_message_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    paid_at = Column(DateTime, nullable=True)
+    fulfilled_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    expired_at = Column(DateTime, nullable=True)
+    notify_raw = Column(Text, nullable=True)  # 已脱敏（去掉 sign / key）
+    paid_source = Column(String(16), nullable=True)  # notify / reconcile / manual
+    last_query_at = Column(DateTime, nullable=True)
+    fulfill_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    last_fulfill_at = Column(DateTime, nullable=True)
+    manual_reason = Column(String(32), nullable=True)  # 非空 = 需人工处理，自动开通不再处理它
+    operator_tg = Column(BigInteger, nullable=True)  # 手动补单 / 关单的操作人
+    fulfill_note = Column(String(255), nullable=True)
+
+    @property
+    def permanent(self) -> bool:
+        return self.days is None
+
+    def __repr__(self):
+        return (f"<PayOrder {self.out_trade_no} tg={self.tg} product={self.product_id} action={self.action} "
+                f"amount={self.amount} status={self.status}>")
+
+
+# ---------- 校验 ----------
+
+def parse_price(value) -> Decimal:
+    """价格：大于 0、最多两位小数、不超过 DECIMAL(10,2) 上限。不接受 float。"""
+    if isinstance(value, (float, bool)) or value is None:
+        raise ValueError("价格格式不对")
+    try:
+        price = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise ValueError("价格格式不对") from None
+    if not price.is_finite() or price <= 0:
+        raise ValueError("价格必须大于 0")
+    if price != price.quantize(CENT):
+        raise ValueError("价格最多两位小数")
+    if price > MAX_PRICE:
+        raise ValueError("价格过大")
+    return price.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def parse_optional_int(value, what: str, minimum: int = 0) -> Optional[int]:
+    """空、「-」、「不限」表示不限（None）；否则必须是 >= minimum 的整数。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text in ("", "-", "不限", "无"):
+        return None
+    if not text.lstrip("-").isdigit():
+        raise ValueError(f"{what}必须是整数")
+    number = int(text)
+    if number < minimum or number > 2147483647:
+        raise ValueError(f"{what}必须在 {minimum} 以上")
+    return number
+
+
+def parse_days(value) -> Optional[int]:
+    """时长：正整数天数；「永久」返回 None。"""
+    text = str(value or "").strip()
+    if text in ("永久", "permanent", "forever"):
+        return None
+    if text.endswith("天"):
+        text = text[:-1].strip()
+    if not text.isdigit() or int(text) < 1 or int(text) > 36500:
+        raise ValueError("时长必须是 1~36500 的天数，或写「永久」")
+    return int(text)
+
+
+def parse_kind(value) -> str:
+    text = str(value or "").strip()
+    for kind, name in KIND_NAMES.items():
+        if text in (kind, name):
+            return kind
+    raise ValueError("类型只能是 注册 / 续期 / 通用")
+
+
+def clean_name(value) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("名称不能为空")
+    if len(text) > NAME_MAX_LEN:
+        raise ValueError(f"名称最多 {NAME_MAX_LEN} 个字")
+    return text
+
+
+def clean_description(value) -> Optional[str]:
+    text = str(value or "").strip()
+    if text in ("", "-", "无"):
+        return None
+    if len(text) > DESC_MAX_LEN:
+        raise ValueError(f"说明最多 {DESC_MAX_LEN} 个字")
+    return text
+
+
+def days_text(days: Optional[int]) -> str:
+    return "永久" if days is None else f"{days} 天"
+
+
+# ---------- 商品 ----------
+
+def create_product(name: str, kind: str, days: Optional[int], price: Decimal, stock: Optional[int] = None,
+                   per_user_limit: Optional[int] = None, sort: int = 0, description: Optional[str] = None,
+                   enabled: bool = False) -> Optional[PayProduct]:
+    if kind not in PRODUCT_KINDS:
+        raise ValueError(f"未知商品类型: {kind!r}")
+    product = PayProduct(name=clean_name(name), kind=kind, days=days, price=parse_price(price), stock=stock,
+                         per_user_limit=per_user_limit, sort=int(sort or 0),
+                         description=clean_description(description), enabled=1 if enabled else 0,
+                         created_at=datetime.now())
+    with Session() as session:
+        try:
+            session.add(product)
+            session.commit()
+            session.refresh(product)
+            session.expunge(product)
+            return product
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"新建商品失败: {type(e).__name__}: {e}")
+            return None
+
+
+def get_product(product_id: int) -> Optional[PayProduct]:
+    with Session() as session:
+        return session.get(PayProduct, product_id)
+
+
+def list_products(only_enabled: bool = False) -> List[PayProduct]:
+    with Session() as session:
+        query = session.query(PayProduct)
+        if only_enabled:
+            query = query.filter(PayProduct.enabled == 1)
+        return query.order_by(PayProduct.sort, PayProduct.id).all()
+
+
+def list_buyable_products(action: str) -> List[PayProduct]:
+    """上架中、类型匹配（注册动作：注册/通用；续期动作：续期/通用）、库存未售罄的商品。"""
+    kinds = (KIND_REGISTER, KIND_ANY) if action == ACTION_REGISTER else (KIND_RENEW, KIND_ANY)
+    with Session() as session:
+        return (session.query(PayProduct)
+                .filter(PayProduct.enabled == 1, PayProduct.kind.in_(kinds))
+                .filter((PayProduct.stock.is_(None)) | (PayProduct.stock > 0))
+                .order_by(PayProduct.sort, PayProduct.id)
+                .all())
+
+
+_EDITABLE = {"name", "kind", "days", "price", "stock", "per_user_limit", "sort", "description", "enabled"}
+
+
+def update_product(product_id: int, **values) -> bool:
+    """修改商品字段（已校验过的值）。days / stock / per_user_limit / description 允许设为 None。"""
+    unknown = set(values) - _EDITABLE
+    if unknown:
+        raise ValueError(f"不能修改的字段: {sorted(unknown)}")
+    values["updated_at"] = datetime.now()
+    with Session() as session:
+        try:
+            result = session.execute(update(PayProduct).where(PayProduct.id == product_id).values(**values))
+            session.commit()
+            return result.rowcount == 1
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"修改商品失败 id={product_id}: {type(e).__name__}: {e}")
+            return False
+
+
+def count_product_orders(product_id: int) -> int:
+    with Session() as session:
+        return int(session.query(func.count(PayOrder.out_trade_no))
+                   .filter(PayOrder.product_id == product_id).scalar() or 0)
+
+
+def count_product_sales(product_id: int) -> int:
+    with Session() as session:
+        return int(session.query(func.count(PayOrder.out_trade_no))
+                   .filter(PayOrder.product_id == product_id,
+                           PayOrder.status.in_((STATUS_PAID, STATUS_FULFILLED))).scalar() or 0)
+
+
+def delete_product(product_id: int) -> str:
+    """删除商品。有订单的商品不能删（只能下架），返回 'has_orders'；成功 'ok'；不存在 'not_found'；出错 'error'。"""
+    with Session() as session:
+        try:
+            product = session.query(PayProduct).filter(PayProduct.id == product_id).with_for_update().first()
+            if product is None:
+                session.rollback()
+                return "not_found"
+            has_orders = session.query(PayOrder.out_trade_no).filter(PayOrder.product_id == product_id).first()
+            if has_orders is not None:
+                session.rollback()
+                return "has_orders"
+            session.delete(product)
+            session.commit()
+            return "ok"
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"删除商品失败 id={product_id}: {type(e).__name__}: {e}")
+            return "error"
+
+
+# ---------- 库存（在调用方事务里执行，不提交） ----------
+
+STOCK_UNLIMITED = "unlimited"
+STOCK_RESERVED = "reserved"
+STOCK_SOLD_OUT = "sold_out"
+STOCK_NOT_FOUND = "not_found"
+
+
+def reserve_stock(session, product_id: int) -> str:
+    """
+    预占 1 件库存。返回 STOCK_*：
+    - unlimited：库存不限，没有占用（订单 stock_reserved 记 0）；
+    - reserved：条件 UPDATE（stock > 0 才减）命中，占用 1 件（订单 stock_reserved 记 1）；
+    - sold_out：库存为 0；not_found：商品不存在。
+    """
+    row = session.query(PayProduct.id, PayProduct.stock).filter(PayProduct.id == product_id).first()
+    if row is None:
+        return STOCK_NOT_FOUND
+    if row.stock is None:
+        return STOCK_UNLIMITED
+    result = session.execute(update(PayProduct)
+                             .where(PayProduct.id == product_id, PayProduct.stock > 0)
+                             .values(stock=PayProduct.stock - 1))
+    return STOCK_RESERVED if result.rowcount == 1 else STOCK_SOLD_OUT
+
+
+def release_stock(session, product_id: int) -> None:
+    """退回 1 件库存（stock 为空即不限时不动）。"""
+    session.execute(update(PayProduct)
+                    .where(PayProduct.id == product_id, PayProduct.stock.isnot(None))
+                    .values(stock=PayProduct.stock + 1))

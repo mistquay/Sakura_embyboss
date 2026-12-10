@@ -72,6 +72,11 @@ async def admins_on_filter(filt, client, update) -> bool:
     return bool(uid == owner or uid in admins)
 
 
+async def owner_on_filter(filt, client, update) -> bool:
+    """只放行 owner（不含普通管理员）。"""
+    return _user_id(update) == owner
+
+
 async def admins_filter(update):
     """过滤 admins 中的 ID，包括 owner。"""
     uid = _user_id(update)
@@ -90,6 +95,8 @@ async def user_in_group_on_filter(filt, client, update):
 # 过滤 on_message or on_callback 的admin
 admins_on_filter = create(admins_on_filter)
 admins_filter = create(admins_filter)
+# 过滤 仅 owner
+owner_filter = create(owner_on_filter)
 
 # 过滤 是否在群内
 user_in_group_f = create(user_in_group_filter)

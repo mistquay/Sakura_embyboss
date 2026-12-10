@@ -1,0 +1,403 @@
+"""
+订单表 pay_order 的查询与状态迁移。模型见 sql_pay.py。
+
+状态机：
+    pending --付款--> paid --开通--> fulfilled
+    pending --用户取消/管理员关单--> cancelled
+    pending --超时--> expired
+    pending --网关下单失败--> failed
+    cancelled / expired / failed --之后才收到付款--> paid（钱已收到，照常开通；库存不够转人工）
+其余迁移一律拒绝。每次迁移都是带当前状态条件的 UPDATE（WHERE out_trade_no=? AND status=?），并发下只有一方命中。
+
+库存：只有 stock_reserved=1 的订单在关单时退回库存，且退回和状态迁移在同一个事务里、只在条件 UPDATE 命中时执行，
+避免取消与超时并发时重复退回。迟到的付款重新预占库存；预占失败时订单照样转 paid，但记 manual_reason='stock'，
+自动开通不处理它，转人工。
+
+带 session 参数的函数在调用方事务里执行、不提交；不带的自己开 Session 并提交，异常记日志后返回 None/False。
+"""
+import secrets
+from datetime import datetime, timedelta
+from typing import List, Optional, Sequence, Tuple
+
+from sqlalchemy import and_, func, or_, update
+from sqlalchemy.exc import IntegrityError
+
+from bot import LOGGER
+from bot.sql_helper import Session
+from bot.sql_helper import sql_pay
+from bot.sql_helper.sql_pay import (ACTION_REGISTER, LATE_PAYABLE_STATUSES, LIMIT_COUNTED_STATUSES, STATUS_CANCELLED,
+                                    STATUS_EXPIRED, STATUS_FAILED, STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING,
+                                    PayOrder, PayProduct)
+
+MANUAL_STOCK = "stock"            # 迟到付款时库存不够
+MANUAL_NO_ACCOUNT = "no_account"  # 续期订单开通时用户已经没有账号
+MANUAL_HAS_ACCOUNT = "has_account"  # 注册订单开通时用户已经有账号（商品不是通用型）
+MANUAL_GAVE_UP = "gave_up"        # 自动开通重试达到上限
+MANUAL_REASONS = {
+    MANUAL_STOCK: "库存不足（取消/超时后才付款）",
+    MANUAL_NO_ACCOUNT: "续期时已没有账号",
+    MANUAL_HAS_ACCOUNT: "注册时已有账号",
+    MANUAL_GAVE_UP: "自动开通多次失败",
+}
+
+CREATE_OK = "ok"
+CREATE_SOLD_OUT = "sold_out"
+CREATE_LIMIT = "limit"
+CREATE_NOT_FOUND = "not_found"
+CREATE_ERROR = "error"
+
+
+# 商户订单号：14 位本地时间戳 + 16 位随机十六进制，共 30 位；不含 tg id，外部无法据此猜出用户。
+def gen_out_trade_no() -> str:
+    return datetime.now().strftime("%Y%m%d%H%M%S") + secrets.token_hex(8)
+
+
+def _count_user_product(session, tg: int, product_id: int) -> int:
+    return int(session.query(func.count(PayOrder.out_trade_no))
+               .filter(PayOrder.tg == tg, PayOrder.product_id == product_id,
+                       PayOrder.status.in_(LIMIT_COUNTED_STATUSES)).scalar() or 0)
+
+
+def create_order(tg: int, product_id: int, action: str) -> Tuple[str, Optional[PayOrder]]:
+    """
+    一个事务里：读商品 → 每人限购 → 预占库存 → 写 pending 订单（快照商品名称、类型、时长、价格）。
+    返回 (CREATE_*, 订单)。订单号极小概率撞主键时重试。
+    """
+    for _ in range(3):
+        with Session() as session:
+            try:
+                product = session.query(PayProduct).filter(PayProduct.id == product_id).first()
+                if product is None or not product.enabled:
+                    session.rollback()
+                    return CREATE_NOT_FOUND, None
+                if product.per_user_limit is not None and \
+                        _count_user_product(session, tg, product_id) >= product.per_user_limit:
+                    session.rollback()
+                    return CREATE_LIMIT, None
+                stock = sql_pay.reserve_stock(session, product_id)
+                if stock == sql_pay.STOCK_SOLD_OUT:
+                    session.rollback()
+                    return CREATE_SOLD_OUT, None
+                if stock == sql_pay.STOCK_NOT_FOUND:
+                    session.rollback()
+                    return CREATE_NOT_FOUND, None
+                order = PayOrder(
+                    out_trade_no=gen_out_trade_no(), tg=tg, product_id=product.id, product_name=product.name,
+                    product_kind=product.kind, action=action, days=product.days, amount=product.price,
+                    status=STATUS_PENDING, stock_reserved=1 if stock == sql_pay.STOCK_RESERVED else 0,
+                    created_at=datetime.now(), fulfill_attempts=0,
+                )
+                session.add(order)
+                session.commit()
+                session.refresh(order)
+                session.expunge(order)
+                return CREATE_OK, order
+            except IntegrityError as e:
+                session.rollback()
+                LOGGER.warning(f"创建订单主键冲突，重试: {type(e).__name__}")
+            except Exception as e:
+                session.rollback()
+                LOGGER.error(f"创建订单失败 tg={tg} product={product_id}: {type(e).__name__}: {e}")
+                return CREATE_ERROR, None
+    return CREATE_ERROR, None
+
+
+def get_order(out_trade_no: str) -> Optional[PayOrder]:
+    with Session() as session:
+        return session.get(PayOrder, out_trade_no)
+
+
+def get_order_for_update(session, out_trade_no: str) -> Optional[PayOrder]:
+    return (session.query(PayOrder)
+            .filter(PayOrder.out_trade_no == out_trade_no)
+            .with_for_update()
+            .one_or_none())
+
+
+def get_active_pending_orders(tg: int, created_after: datetime) -> List[PayOrder]:
+    """某用户未超时的 pending 订单，最新在前。下单限流用。"""
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(PayOrder.tg == tg, PayOrder.status == STATUS_PENDING, PayOrder.created_at > created_after)
+                .order_by(PayOrder.created_at.desc())
+                .all())
+
+
+def get_order_stats_since(tg: int, since: datetime) -> Tuple[int, Optional[datetime]]:
+    """某用户在 since 之后创建的订单数（任何状态）和最新的创建时间。下单频率限制用。"""
+    with Session() as session:
+        count, latest = (session.query(func.count(PayOrder.out_trade_no), func.max(PayOrder.created_at))
+                         .filter(PayOrder.tg == tg, PayOrder.created_at > since)
+                         .one())
+        return int(count or 0), latest
+
+
+def get_awaiting_register_orders(tg: int) -> List[PayOrder]:
+    """已付款、等用户走「创建账户」对话的注册订单（status=paid、action=register、未转人工），最早付款的在前。"""
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(PayOrder.tg == tg, PayOrder.action == ACTION_REGISTER, PayOrder.status == STATUS_PAID,
+                        PayOrder.manual_reason.is_(None))
+                .order_by(PayOrder.paid_at, PayOrder.created_at)
+                .all())
+
+
+def get_user_orders(tg: int, limit: int = 10) -> List[PayOrder]:
+    with Session() as session:
+        return (session.query(PayOrder).filter(PayOrder.tg == tg)
+                .order_by(PayOrder.created_at.desc()).limit(limit).all())
+
+
+def _simple_update(out_trade_no: str, what: str, *conds, **values) -> bool:
+    with Session() as session:
+        try:
+            result = session.execute(update(PayOrder)
+                                     .where(PayOrder.out_trade_no == out_trade_no, *conds)
+                                     .values(**values))
+            session.commit()
+            return result.rowcount == 1
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"{what}失败 out_trade_no={out_trade_no}: {type(e).__name__}")
+            return False
+
+
+def set_order_payment(out_trade_no: str, trade_no: Optional[str], pay_type: str, pay_kind: str,
+                      pay_value: str) -> bool:
+    """下单成功后保存网关返回的支付信息（仅 pending），供重复点购买时复用同一支付链接。"""
+    return _simple_update(out_trade_no, "保存支付信息", PayOrder.status == STATUS_PENDING,
+                          trade_no=trade_no, pay_type=pay_type, pay_kind=pay_kind, pay_value=pay_value)
+
+
+def set_qr_message(out_trade_no: str, chat_id: int, message_id: int) -> bool:
+    return _simple_update(out_trade_no, "记录二维码消息", chat_id=chat_id, qr_message_id=message_id)
+
+
+def clear_qr_message(out_trade_no: str, message_id: int) -> bool:
+    """只清掉仍指向 message_id 的记录，避免把刚发出的新二维码记录清掉。"""
+    return _simple_update(out_trade_no, "清除二维码消息", PayOrder.qr_message_id == message_id, qr_message_id=None)
+
+
+def touch_last_query(out_trade_no: str, now: datetime) -> None:
+    _simple_update(out_trade_no, "记录查单时间", last_query_at=now)
+
+
+# ---------- 关单（pending -> cancelled / expired / failed），同事务退库存 ----------
+
+_CLOSE_TIME_FIELD = {STATUS_CANCELLED: "cancelled_at", STATUS_EXPIRED: "expired_at", STATUS_FAILED: "expired_at"}
+
+
+def close_order(out_trade_no: str, to_status: str, operator_tg: Optional[int] = None,
+                now: Optional[datetime] = None) -> bool:
+    """pending -> to_status。命中时在同一事务里退回预占的库存。返回是否命中。"""
+    if to_status not in _CLOSE_TIME_FIELD:
+        raise ValueError(f"不能关单到 {to_status!r}")
+    now = now or datetime.now()
+    values = {"status": to_status, _CLOSE_TIME_FIELD[to_status]: now, "stock_reserved": 0}
+    if operator_tg is not None:
+        values["operator_tg"] = operator_tg
+    with Session() as session:
+        try:
+            row = session.query(PayOrder.product_id, PayOrder.stock_reserved) \
+                .filter(PayOrder.out_trade_no == out_trade_no).first()
+            if row is None:
+                session.rollback()
+                return False
+            result = session.execute(update(PayOrder)
+                                     .where(PayOrder.out_trade_no == out_trade_no,
+                                            PayOrder.status == STATUS_PENDING,
+                                            PayOrder.stock_reserved == row.stock_reserved)
+                                     .values(**values))
+            if result.rowcount != 1:
+                session.rollback()
+                return False
+            if row.stock_reserved:
+                sql_pay.release_stock(session, row.product_id)
+            session.commit()
+            return True
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"关单失败 out_trade_no={out_trade_no} -> {to_status}: {type(e).__name__}: {e}")
+            return False
+
+
+# ---------- 到账（在调用方事务里，订单行已 FOR UPDATE 锁住） ----------
+
+def mark_paid_in_session(session, order: PayOrder, trade_no: Optional[str], pay_type: Optional[str],
+                         notify_raw: Optional[str], source: str, operator_tg: Optional[int] = None,
+                         now: Optional[datetime] = None) -> Tuple[bool, Optional[str]]:
+    """
+    pending / cancelled / expired / failed -> paid。返回 (是否命中, manual_reason)。
+    迟到的付款（非 pending）且订单没占着库存时重新预占；商品限量且售罄则记 manual_reason='stock'。
+    """
+    from_status = order.status
+    if from_status != STATUS_PENDING and from_status not in LATE_PAYABLE_STATUSES:
+        return False, None
+    values = dict(status=STATUS_PAID, paid_at=now or datetime.now(), notify_raw=notify_raw, paid_source=source)
+    if trade_no is not None:
+        values["trade_no"] = trade_no
+    if pay_type is not None:
+        values["pay_type"] = pay_type
+    if operator_tg is not None:
+        values["operator_tg"] = operator_tg
+    manual = None
+    if from_status != STATUS_PENDING and not order.stock_reserved:
+        stock = sql_pay.reserve_stock(session, order.product_id)
+        if stock == sql_pay.STOCK_RESERVED:
+            values["stock_reserved"] = 1
+        elif stock == sql_pay.STOCK_SOLD_OUT:
+            manual = MANUAL_STOCK
+            values["manual_reason"] = MANUAL_STOCK
+    result = session.execute(update(PayOrder)
+                             .where(PayOrder.out_trade_no == order.out_trade_no, PayOrder.status == from_status)
+                             .values(**values))
+    return result.rowcount == 1, manual
+
+
+def mark_fulfilled_in_session(session, out_trade_no: str, note: Optional[str] = None,
+                              now: Optional[datetime] = None) -> bool:
+    result = session.execute(update(PayOrder)
+                             .where(PayOrder.out_trade_no == out_trade_no, PayOrder.status == STATUS_PAID)
+                             .values(status=STATUS_FULFILLED, fulfilled_at=now or datetime.now(),
+                                     fulfill_note=(note or None) and note[:255]))
+    return result.rowcount == 1
+
+
+def set_manual(out_trade_no: str, reason: str) -> bool:
+    """把已付款订单转人工（自动开通、补偿重试不再处理它）。"""
+    return _simple_update(out_trade_no, "转人工", PayOrder.status == STATUS_PAID, manual_reason=reason)
+
+
+# ---------- 补偿重试 ----------
+
+def get_unfulfilled_paid_orders(paid_before: datetime, max_attempts: int, limit: int = 200) -> List[PayOrder]:
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(PayOrder.status == STATUS_PAID, PayOrder.paid_at <= paid_before,
+                        PayOrder.manual_reason.is_(None), PayOrder.fulfill_attempts < max_attempts)
+                .order_by(PayOrder.paid_at)
+                .limit(limit)
+                .all())
+
+
+def record_fulfill_attempt(out_trade_no: str, now: datetime) -> Optional[int]:
+    """仅当订单仍是 paid 时 fulfill_attempts + 1；返回新次数，订单已不是 paid 返回 None。"""
+    with Session() as session:
+        try:
+            result = session.execute(update(PayOrder)
+                                     .where(PayOrder.out_trade_no == out_trade_no, PayOrder.status == STATUS_PAID)
+                                     .values(fulfill_attempts=PayOrder.fulfill_attempts + 1, last_fulfill_at=now))
+            if result.rowcount != 1:
+                session.rollback()
+                return None
+            session.commit()
+            return session.get(PayOrder, out_trade_no).fulfill_attempts
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"记录开通重试失败 out_trade_no={out_trade_no}: {type(e).__name__}")
+            return None
+
+
+def reset_for_retry(out_trade_no: str) -> str:
+    """
+    管理员「重试开通」：订单必须是 paid。清零重试次数、清除转人工标记。
+    转人工原因是库存不足时先重新预占库存，仍不够返回 'sold_out'。返回 'ok' / 'not_paid' / 'sold_out' / 'error'。
+    """
+    with Session() as session:
+        try:
+            order = get_order_for_update(session, out_trade_no)
+            if order is None or order.status != STATUS_PAID:
+                session.rollback()
+                return "not_paid"
+            values = dict(fulfill_attempts=0, last_fulfill_at=None, manual_reason=None)
+            if order.manual_reason == MANUAL_STOCK and not order.stock_reserved:
+                stock = sql_pay.reserve_stock(session, order.product_id)
+                if stock == sql_pay.STOCK_SOLD_OUT:
+                    session.rollback()
+                    return "sold_out"
+                if stock == sql_pay.STOCK_RESERVED:
+                    values["stock_reserved"] = 1
+            session.execute(update(PayOrder).where(PayOrder.out_trade_no == out_trade_no,
+                                                   PayOrder.status == STATUS_PAID).values(**values))
+            session.commit()
+            return "ok"
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"重置开通失败 out_trade_no={out_trade_no}: {type(e).__name__}: {e}")
+            return "error"
+
+
+# ---------- 对账候选 ----------
+
+def _closed_at():
+    return func.coalesce(PayOrder.cancelled_at, PayOrder.expired_at)
+
+
+def get_reconcile_candidates(closed_since: datetime, limit: int = 50, now: Optional[datetime] = None,
+                             closed_backoff: Optional[Sequence[Tuple[timedelta, timedelta]]] = None
+                             ) -> List[PayOrder]:
+    """
+    全部 pending（最早的在前），再补关单时间 >= closed_since 的 cancelled / expired（最近关单的在前），合计不超过 limit。
+    closed_backoff=[(关单时长上限, 最小查单间隔), ...]：已关单订单按关单时长退避查单，在 SQL 里过滤。
+    """
+    with Session() as session:
+        pending = (session.query(PayOrder)
+                   .filter(PayOrder.status == STATUS_PENDING)
+                   .order_by(PayOrder.created_at)
+                   .limit(limit)
+                   .all())
+        rest = limit - len(pending)
+        closed = []
+        if rest > 0:
+            closed_at = _closed_at()
+            conds = [PayOrder.status.in_((STATUS_CANCELLED, STATUS_EXPIRED)), closed_at >= closed_since]
+            if closed_backoff:
+                now = now or datetime.now()
+                tiers, lower = [], timedelta(0)
+                for upper, interval in closed_backoff:
+                    tiers.append(and_(closed_at <= now - lower, closed_at > now - upper,
+                                      or_(PayOrder.last_query_at.is_(None),
+                                          PayOrder.last_query_at <= now - interval)))
+                    lower = upper
+                conds.append(or_(*tiers))
+            closed = (session.query(PayOrder)
+                      .filter(*conds)
+                      .order_by(closed_at.desc())
+                      .limit(rest)
+                      .all())
+        return pending + closed
+
+
+# ---------- 管理端 ----------
+
+def list_orders(status: Optional[str] = None, day: Optional[datetime] = None, page: int = 1,
+                size: int = 10) -> Tuple[List[PayOrder], int]:
+    """按状态 / 日期（创建日）分页，最新在前。返回 (本页订单, 总数)。"""
+    with Session() as session:
+        query = session.query(PayOrder)
+        if status:
+            query = query.filter(PayOrder.status == status)
+        if day is not None:
+            start = datetime(day.year, day.month, day.day)
+            query = query.filter(PayOrder.created_at >= start, PayOrder.created_at < start + timedelta(days=1))
+        total = query.count()
+        rows = (query.order_by(PayOrder.created_at.desc())
+                .offset(max(page - 1, 0) * size).limit(size).all())
+        return rows, total
+
+
+def get_manual_orders(stuck_before: datetime, max_attempts: int, limit: int = 50) -> List[PayOrder]:
+    """需人工处理：已付款且（已转人工或自动开通次数用完），以及创建很久仍是 pending 的订单（查单一直失败或金额不符）。"""
+    with Session() as session:
+        paid = (session.query(PayOrder)
+                .filter(PayOrder.status == STATUS_PAID,
+                        or_(PayOrder.manual_reason.isnot(None), PayOrder.fulfill_attempts >= max_attempts))
+                .order_by(PayOrder.paid_at)
+                .limit(limit)
+                .all())
+        stuck = (session.query(PayOrder)
+                 .filter(PayOrder.status == STATUS_PENDING, PayOrder.created_at < stuck_before)
+                 .order_by(PayOrder.created_at)
+                 .limit(max(limit - len(paid), 0))
+                 .all())
+        return paid + stuck

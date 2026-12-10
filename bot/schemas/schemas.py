@@ -1,6 +1,6 @@
 import json
 import os
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_serializer, field_validator
 from typing import Dict, List, Optional, Union
 
 # 嵌套式的数据设计，规范数据 config.json
@@ -140,6 +140,68 @@ class RedEnvelope(BaseModel):
     status: bool = True  # 是否开启红包
     allow_private: bool = True # 是否允许专属红包
 
+
+PAY_TYPE_CHOICES = ("alipay", "wxpay")
+
+
+class Pay(BaseModel):
+    """
+    付费商品（易支付 V1）配置。商品本身存数据库，这里只放收款通道和运营开关。
+    key 只写在 config.json：repr/str/日志里显示为 **********，只有写回 config.json（mode="json"）时还原明文。
+    """
+    status: bool = False  # 总开关，默认关闭：不显示购买按钮、对账任务空转
+    gateway_url: Optional[str] = None  # 易支付站点根地址（https://...），下单拼 /mapi.php，查单拼 /api.php
+    pid: Optional[str] = None  # 商户号
+    key: Optional[SecretStr] = None  # 商户密钥
+    notify_domain: Optional[str] = None  # 公网 HTTPS 回调域名，回调地址为 https://<域名>/pay/notify
+    order_expire_minutes: int = 15  # 订单有效分钟
+    pay_types: List[str] = Field(default_factory=lambda: list(PAY_TYPE_CHOICES))  # 可用支付方式
+    clientip: str = "127.0.0.1"  # 下单时上报给网关的用户 IP（Telegram 拿不到真实 IP）
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def _empty_key_to_none(cls, v):
+        if isinstance(v, str) and v.strip() == "":
+            return None
+        return v
+
+    @field_validator("pid", mode="before")
+    @classmethod
+    def _pid_to_str(cls, v):
+        if v is None or (isinstance(v, str) and v.strip() == ""):
+            return None
+        return str(v).strip()
+
+    @field_validator("order_expire_minutes")
+    @classmethod
+    def _check_expire(cls, v: int):
+        if v < 1 or v > 1440:
+            raise ValueError("order_expire_minutes 必须在 1~1440 之间")
+        return v
+
+    @field_validator("pay_types")
+    @classmethod
+    def _check_pay_types(cls, v: List[str]):
+        result = []
+        for item in v or []:
+            if item not in PAY_TYPE_CHOICES:
+                raise ValueError(f"不支持的支付方式: {item!r}")
+            if item not in result:
+                result.append(item)
+        return result
+
+    @field_serializer("key", when_used="json")
+    def _dump_key(self, v: Optional[SecretStr]):
+        return v.get_secret_value() if v is not None else None
+
+    def key_value(self) -> Optional[str]:
+        return self.key.get_secret_value() if self.key is not None else None
+
+    def gateway_ready(self) -> bool:
+        """网关地址、商户号、密钥、回调域名是否都已配置。"""
+        return bool(self.gateway_url and self.pid and self.key_value() and self.notify_domain)
+
+
 class XserverChannels(BaseModel):
     """xserver（扩展服务器/体验服）开号资格通道开关"""
     # 通道A：主服持有有效账号即可免费一键开号
@@ -262,6 +324,8 @@ class Config(BaseModel):
     api: API = Field(default_factory=API)
     # 扩展emby服务器列表（体验服等），默认空，老配置零影响
     xservers: Optional[List[Xserver]] = []
+    # 付费商品收款配置（默认关闭）
+    pay: Pay = Field(default_factory=Pay)
 
     def __init__(self, **data):
         super().__init__(**data)
@@ -276,7 +340,8 @@ class Config(BaseModel):
 
     def save_config(self):
         with open("config.json", "w", encoding="utf-8") as f:
-            json.dump(self.model_dump(), f, indent=4, ensure_ascii=False)
+            # mode="json"：pay.key（SecretStr）按字段序列化器写回明文，其他字段与原 model_dump() 输出一致
+            json.dump(self.model_dump(mode="json"), f, indent=4, ensure_ascii=False)
 
 
 class Yulv(BaseModel):
