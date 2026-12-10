@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from bot.func_helper.renew_rule import PERMANENT_EX, apply_renew
 from bot.payments import fulfill, reconcile, service
 from conftest import ROOT, add_product, add_user, get_user, run
@@ -42,8 +44,16 @@ def test_renew_rule_whitelist_kept_and_empty_ex():
 
 def test_renew_rule_permanent_is_2099():
     u = SimpleNamespace(ex=NOW - timedelta(days=1), lv="c")
-    out = apply_renew(u, None, NOW)
+    out = apply_renew(u, None, NOW, permanent=True)
     assert u.ex == PERMANENT_EX and u.lv == "b" and out.restore_policy
+
+
+def test_renew_code_with_null_days_never_becomes_permanent():
+    # 续期码 us 为空时与原来一样报错（事务回滚、码不作废），不会误走永久分支
+    u = SimpleNamespace(ex=NOW - timedelta(days=1), lv="c")
+    with pytest.raises(TypeError):
+        apply_renew(u, None, NOW)
+    assert u.ex == NOW - timedelta(days=1) and u.lv == "c"
 
 
 def test_renew_code_uses_shared_rule():

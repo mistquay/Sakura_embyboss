@@ -237,3 +237,40 @@ def test_money_type_checks():
     assert service._to_money(1.5) is None
     assert service._to_money("10.00") == Decimal("10.00")
     assert service.build_notify_url("https://bot.example.com/") == "https://bot.example.com/pay/notify"
+
+
+def test_cancel_refused_when_gateway_paid_but_mismatched(db, pay, gateway, retired):
+    o, _ = renew_order(db, gateway)
+    gateway.set_paid(o.out_trade_no, "0.01")
+    result, _ = run(service.cancel_order(200, o.out_trade_no, gateway=gateway))
+    assert result == service.CANCEL_UNKNOWN
+    assert db.order.get_order(o.out_trade_no).status == "pending" and retired == []
+    gateway.set_paid(o.out_trade_no, "10.00", pid="9999")
+    result, _ = run(service.admin_close_order(o.out_trade_no, operator_tg=9, gateway=gateway))
+    assert result == service.CANCEL_UNKNOWN and db.order.get_order(o.out_trade_no).status == "pending"
+
+
+def test_cancel_still_closes_when_query_fails(db, pay, gateway):
+    o, _ = renew_order(db, gateway)
+    gateway.queries[o.out_trade_no] = "error"
+    result, _ = run(service.cancel_order(200, o.out_trade_no, gateway=gateway))
+    assert result == service.CANCEL_OK and db.order.get_order(o.out_trade_no).status == "cancelled"
+
+
+def test_reconcile_does_not_expire_on_internal_error(db, pay, gateway, monkeypatch, messages):
+    o, _ = renew_order(db, gateway)
+
+    async def db_error(no, gateway=None):
+        return service.RESULT_ERROR  # 网关说已付，但写库失败
+
+    monkeypatch.setattr(service, "confirm_by_query", db_error)
+    stats = run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=30)))
+    assert stats.expired == 0 and db.order.get_order(o.out_trade_no).status == "pending"
+    assert not any("超时" in t for _, t, _ in messages)
+
+
+def test_reconcile_expires_when_query_request_fails(db, pay, gateway):
+    o, _ = renew_order(db, gateway)
+    gateway.queries[o.out_trade_no] = "error"
+    stats = run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=30)))
+    assert stats.expired == 1 and db.order.get_order(o.out_trade_no).status == "expired"

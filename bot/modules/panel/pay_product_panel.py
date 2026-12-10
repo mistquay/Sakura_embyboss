@@ -9,13 +9,14 @@ from bot import LOGGER, bot
 from bot.func_helper.filters import owner_filter
 from bot.func_helper.msg_utils import callAnswer, callListen, editMessage
 from bot.payments.product_form import EDIT_FIELDS, FORM_HELP, FORM_TEMPLATE, parse_field, parse_product_form
+from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay
 from bot.sql_helper.sql_pay import KIND_NAMES, days_text
 
 
 def _product_detail(p) -> str:
     sales = sql_pay.count_product_sales(p.id)
-    return (f"🛒 **商品 #{p.id}**（{'🟢 上架中' if p.enabled else '⚪ 已下架'}）\n\n"
+    return fit(f"🛒 **商品 #{p.id}**（{'🟢 上架中' if p.enabled else '⚪ 已下架'}）\n\n"
             f"· 名称 | {p.name}\n"
             f"· 类型 | {KIND_NAMES.get(p.kind, p.kind)}\n"
             f"· 时长 | {days_text(p.days)}\n"
@@ -24,7 +25,7 @@ def _product_detail(p) -> str:
             f"· 每人限购 | {'不限' if p.per_user_limit is None else p.per_user_limit}\n"
             f"· 排序 | {p.sort}\n"
             f"· 说明 | {p.description or '无'}\n"
-            f"· 已售（已付款+已完成） | {sales}")
+            f"· 已售（已付款+已完成） | {sales}", 900)
 
 
 def _detail_ikb(p):
@@ -40,14 +41,14 @@ def _detail_ikb(p):
 
 async def _show_list(call):
     products = sql_pay.list_products()
-    lines = [f"{'🟢' if p.enabled else '⚪'} #{p.id} {p.name} | {KIND_NAMES.get(p.kind, p.kind)} | "
+    lines = [f"{'🟢' if p.enabled else '⚪'} #{p.id} {short(p.name, 16)} | {KIND_NAMES.get(p.kind, p.kind)} | "
              f"{days_text(p.days)} | {p.price} 元" for p in products]
     text = "🛒 **商品管理**\n\n" + ("\n".join(lines) if lines else "还没有商品。") + \
            "\n\n🟢 上架中  ⚪ 已下架；用户只能看到上架中、类型匹配、有库存的商品。"
-    rows = [[(f"#{p.id} {p.name}", f'payp:v:{p.id}')] for p in products]
+    rows = [[(f"#{p.id} {short(p.name, 24)}", f'payp:v:{p.id}')] for p in products]
     rows.append([('➕ 新增商品', 'payp:new')])
     rows.append([('🔙 返回主控', 'back_config')])
-    await editMessage(call, text, ikb(rows))
+    await editMessage(call, fit(text), ikb(rows))
 
 
 @bot.on_callback_query(filters.regex(r'^payp:list$') & owner_filter)

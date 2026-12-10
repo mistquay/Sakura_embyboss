@@ -193,10 +193,12 @@ async def _run(gateway: PaymentGateway, pay, now: datetime, clock, started: floa
         no = order.out_trade_no
         timed_out = order.status == STATUS_PENDING and order.created_at < expire_before
         await asyncio.to_thread(sql_pay_order.touch_last_query, no, now)
+        query_failed = False
         try:
             result = await service.confirm_by_query(no, gateway=gateway)
         except Exception as e:  # noqa: BLE001
             stats.errors += 1
+            query_failed = True
             log = LOGGER.warning if order.status == STATUS_PENDING else LOGGER.info
             log(f"对账查单失败 out_trade_no={log_safe(no)} status={order.status}: {type(e).__name__}")
             result = service.RESULT_ERROR
@@ -207,9 +209,13 @@ async def _run(gateway: PaymentGateway, pay, now: datetime, clock, started: floa
             stats.duplicate += 1
         elif result in (service.RESULT_AMOUNT_MISMATCH, service.RESULT_PID_MISMATCH):
             stats.mismatch += 1  # 不改订单、不关单，等人工核查
-        else:
+        elif result == service.RESULT_NOT_PAID or query_failed:
             if result == service.RESULT_NOT_PAID:
                 stats.not_paid += 1
-            # 查单未付或查单失败：超时的 pending 照样关单（关单后仍会按退避继续查单，迟到的付款不会丢）
+            # 查单未付或查单请求失败：超时的 pending 照样关单（关单后仍会按退避继续查单，迟到的付款不会丢）
             if timed_out and await expire_order(order, now):
                 stats.expired += 1
+        else:
+            # 网关说已付但写库出错（RESULT_ERROR）等：不关单，下一轮再试
+            stats.errors += 1
+            LOGGER.warning(f"对账处理结果异常，不关单 out_trade_no={log_safe(no)} result={result}")

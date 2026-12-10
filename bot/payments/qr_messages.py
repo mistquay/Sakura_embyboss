@@ -101,6 +101,14 @@ async def send_order_qr(chat_id: int, order: PayOrder, result: CreateResult, exp
     return message_id
 
 
+async def send_or_replace_qr(chat_id: int, order: PayOrder, result: CreateResult, expire_at: datetime,
+                             reused: bool) -> Optional[int]:
+    """用户点购买后发二维码。复用待支付订单时先让旧二维码失效再重发，同一订单永远只留一张码。"""
+    if reused:
+        await retire_order_qr(order, REASON_REPLACED)
+    return await send_order_qr(chat_id, order, result, expire_at)
+
+
 async def retire_order_qr(order: PayOrder, reason: str) -> str:
     """让订单当前的二维码消息失效。返回 OUTCOME_*。"""
     chat_id, message_id = order.chat_id, order.qr_message_id

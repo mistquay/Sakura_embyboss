@@ -82,7 +82,7 @@ def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[
                 session.rollback()
                 return "no_account", None, None
             now = datetime.now()
-            outcome = apply_renew(user, order.days, now)
+            outcome = apply_renew(user, order.days, now, permanent=order.days is None)
             note = f"renew ex {outcome.ex_old} -> {outcome.ex_new} lv {outcome.lv_before} -> {outcome.lv_after}"
             if not sql_pay_order.mark_fulfilled_in_session(session, out_trade_no, note, now):
                 session.rollback()

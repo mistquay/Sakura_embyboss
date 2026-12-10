@@ -15,20 +15,22 @@ from bot.func_helper.msg_utils import callAnswer, editMessage
 from bot.payments import qr_messages, service
 from bot.payments.base import PaymentConfigError, PaymentError, log_safe
 from bot.payments.fulfill import awaiting_register_order
-from bot.payments.qr_messages import PAY_TYPE_NAMES, REASON_REPLACED
+from bot.payments.qr_messages import PAY_TYPE_NAMES
+from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay, sql_pay_order
 from bot.sql_helper.sql_emby import sql_get_emby
 from bot.sql_helper.sql_pay import ACTION_REGISTER, ACTION_RENEW, KIND_NAMES, STATUS_PAID, days_text
 
 
 def _back_button(has_account: bool):
-    return ('🔙 返回', 'members') if has_account else ('🔙 返回', 'back_start')
+    # back_start 总是渲染「有账号」的键盘；members 会按有没有账号选键盘（没号的能看到「创建账户」）
+    return ('🔙 返回', 'members')
 
 
 def _product_line(p) -> str:
     stock = "" if p.stock is None else f"，剩余 {p.stock}"
     limit = "" if p.per_user_limit is None else f"，每人限购 {p.per_user_limit}"
-    desc = f"\n   __{p.description}__" if p.description else ""
+    desc = f"\n   __{short(p.description, 60)}__" if p.description else ""
     return f"· **{p.name}** | {days_text(p.days)} | {p.price} 元{stock}{limit}{desc}"
 
 
@@ -70,7 +72,7 @@ async def pay_menu(_, call):
     lines = "\n".join(_product_line(p) for p in products)
     rows = [[(f'{p.name} · {p.price} 元', f'pay:p:{p.id}')] for p in products]
     rows.append([_back_button(has_account)])
-    await editMessage(call, f"🛒 **{title}**\n\n{lines}\n\n请选择商品：", ikb(rows))
+    await editMessage(call, fit(f"🛒 **{title}**\n\n{lines}\n\n请选择商品："), ikb(rows))
 
 
 @bot.on_callback_query(filters.regex(r'^pay:p:\d+$') & user_in_group_on_filter)
@@ -92,7 +94,7 @@ async def pay_product(_, call):
     text = (f"🧾 **确认商品**\n\n{_product_line(product)}\n· 类型 | {KIND_NAMES.get(product.kind, product.kind)}\n\n"
             f"请选择支付方式（订单 {pay.order_expire_minutes} 分钟内有效）：")
     rows = [[(f'{PAY_TYPE_NAMES[t]}', f'pay:t:{product_id}:{t}') for t in types], [('🔙 返回', 'pay:buy')]]
-    await editMessage(call, text, ikb(rows))
+    await editMessage(call, fit(text), ikb(rows))
 
 
 @bot.on_callback_query(filters.regex(r'^pay:t:\d+:(alipay|wxpay)$') & user_in_group_on_filter)
@@ -115,11 +117,8 @@ async def pay_create(_, call):
         return await editMessage(call, '⚠️ 下单失败，请稍后再试。', ikb([[('🔙 返回', 'pay:buy')]]))
 
     order = started.order
-    if started.reused:
-        # 同一订单只保留一张二维码：先让旧的失效再重发
-        await qr_messages.retire_order_qr(order, REASON_REPLACED)
     try:
-        await qr_messages.send_order_qr(tg, order, started.result, started.expire_at)
+        await qr_messages.send_or_replace_qr(tg, order, started.result, started.expire_at, started.reused)
     except Exception as e:  # noqa: BLE001
         LOGGER.error(f"发送二维码失败 out_trade_no={log_safe(order.out_trade_no)}: {type(e).__name__}")
         return await editMessage(call, f'⚠️ 二维码发送失败，请稍后再点购买重试。\n订单号：`{order.out_trade_no}`',

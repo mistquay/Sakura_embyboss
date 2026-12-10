@@ -32,6 +32,30 @@ KEY = "TESTKEY0123456789"
 DB_URL = os.getenv("PAY_TEST_DB_URL", "")
 
 
+class FakeTelegramClient:
+    """替代 Pyrogram Client：记录 on_callback_query / on_message 注册的 (类型, 过滤器, 函数)，供测试按真实过滤器分发。"""
+
+    def __init__(self):
+        self.handlers = []
+        self.me = SimpleNamespace(username="testbot")
+
+    def _register(self, kind, flt):
+        def deco(fn):
+            self.handlers.append((kind, flt, fn))
+            return fn
+        return deco
+
+    def on_callback_query(self, flt=None, group=0):
+        return self._register("callback", flt)
+
+    def on_message(self, flt=None, group=0):
+        return self._register("message", flt)
+
+    async def get_chat_member(self, chat_id, user_id):
+        from pyrogram.enums import ChatMemberStatus
+        return SimpleNamespace(status=ChatMemberStatus.MEMBER)
+
+
 def _install_stubs():
     bot = types.ModuleType("bot")
     bot.__path__ = [str(ROOT / "bot")]
@@ -39,7 +63,17 @@ def _install_stubs():
     bot._open = SimpleNamespace(all_user=100, tem=0)
     bot.owner = 1
     bot.admins = [9]
+    bot.group = [-1001]
+    bot.prefixes = ['/']
+    bot.api = SimpleNamespace(status=True)
+    bot.save_config = lambda: None
+    bot.bot = FakeTelegramClient()
     sys.modules["bot"] = bot
+    # 面板模块所在的包用只带 __path__ 的桩，避免触发 bot/modules/panel/__init__.py 导入全部面板
+    for pkg in ("bot.modules", "bot.modules.panel"):
+        mod = types.ModuleType(pkg)
+        mod.__path__ = [str(ROOT / pkg.replace(".", "/"))]
+        sys.modules[pkg] = mod
 
     sql_helper = types.ModuleType("bot.sql_helper")
     sql_helper.__path__ = [str(ROOT / "bot" / "sql_helper")]

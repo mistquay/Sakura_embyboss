@@ -429,6 +429,7 @@ CANCEL_OK = "cancelled"
 CANCEL_PAID = "paid"
 CANCEL_NOT_FOUND = "not_found"
 CANCEL_NOT_PENDING = "not_pending"
+CANCEL_UNKNOWN = "unknown"  # 网关说已付但金额或商户号不符：不关单，留给「需人工处理」
 
 
 async def close_pending(out_trade_no: str, to_status: str, operator_tg: Optional[int] = None,
@@ -436,8 +437,9 @@ async def close_pending(out_trade_no: str, to_status: str, operator_tg: Optional
                         tg: Optional[int] = None) -> Tuple[str, Optional[PayOrder]]:
     """
     关闭待支付订单（用户取消 / 管理员关单 → cancelled；超时 → expired）。
-    先查一次单：已付款就走到账流程并返回 CANCEL_PAID；查单失败照样关单（关单后 24 小时内对账仍会查这笔，
-    之后才付的钱照常开通，不会丢）。关单成功后删除二维码。
+    先查一次单：已付款就走到账流程并返回 CANCEL_PAID；网关说已付但金额或商户号不符时不关单（CANCEL_UNKNOWN，
+    留给「需人工处理」）；查单失败照样关单（关单后 24 小时内对账仍会查这笔，之后才付的钱照常开通，不会丢）。
+    关单成功后删除二维码。
     """
     order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
     if order is None or (tg is not None and order.tg != tg):
@@ -453,6 +455,9 @@ async def close_pending(out_trade_no: str, to_status: str, operator_tg: Optional
         LOGGER.info(f"关单前查单失败，照常关单 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
     if result in OK_RESULTS:
         return CANCEL_PAID, await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if result in (RESULT_AMOUNT_MISMATCH, RESULT_PID_MISMATCH):
+        LOGGER.warning(f"关单前查单显示已付但金额/商户号不符，不关单 out_trade_no={log_safe(out_trade_no)}")
+        return CANCEL_UNKNOWN, order
     if await asyncio.to_thread(sql_pay_order.close_order, out_trade_no, to_status, operator_tg):
         LOGGER.info(f"订单关闭 out_trade_no={log_safe(out_trade_no)} -> {to_status} operator={operator_tg}")
         latest = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
@@ -482,6 +487,7 @@ def cancel_result_text(result: str, order: Optional[PayOrder]) -> str:
         CANCEL_PAID: f"💰 这笔订单已付款，不能取消，正在为你处理。\n订单号：`{no}`",
         CANCEL_NOT_FOUND: "⚠️ 没有找到这笔订单。",
         CANCEL_NOT_PENDING: f"ℹ️ 这笔订单已不是待支付状态，无需取消。\n订单号：`{no}`",
+        CANCEL_UNKNOWN: f"⚠️ 暂时无法确认这笔订单的支付状态，没有取消。请联系管理员并提供订单号。\n订单号：`{no}`",
     }.get(result, "⚠️ 取消失败，请稍后再试。")
 
 

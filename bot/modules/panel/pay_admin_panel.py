@@ -18,11 +18,13 @@ from bot.payments import reconcile, service
 from bot.payments.base import log_safe
 from bot.payments.epay_gateway import EpayGateway
 from bot.payments.qr_messages import PAY_TYPE_NAMES
+from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay_order
 from bot.sql_helper.sql_pay import ORDER_STATUSES, STATUS_NAMES, STATUS_PAID, STATUS_PENDING, days_text
 from bot.sql_helper.sql_pay_order import MANUAL_REASONS
 
-PAGE_SIZE = 10
+PAGE_SIZE = 8
+MANUAL_FETCH_LIMIT = 200
 NO_RE = r"[0-9a-f]{30}"
 
 
@@ -64,7 +66,7 @@ def _settings_ikb():
 @bot.on_callback_query(filters.regex(r'^paycfg:m$') & owner_filter)
 async def paycfg_menu(_, call):
     await callAnswer(call, '💳 支付设置')
-    await editMessage(call, _settings_text(), _settings_ikb())
+    await editMessage(call, fit(_settings_text()), _settings_ikb())
 
 
 @bot.on_callback_query(filters.regex(r'^paycfg:st$') & owner_filter)
@@ -79,7 +81,7 @@ async def paycfg_toggle(_, call):
     save_config()
     LOGGER.info(f"【支付设置】owner {call.from_user.id} {'打开' if pay.status else '关闭'}付费功能")
     await callAnswer(call, '已打开' if pay.status else '已关闭')
-    await editMessage(call, _settings_text(), _settings_ikb())
+    await editMessage(call, fit(_settings_text()), _settings_ikb())
 
 
 @bot.on_callback_query(filters.regex(r'^paycfg:pt:(alipay|wxpay)$') & owner_filter)
@@ -89,7 +91,7 @@ async def paycfg_pay_type(_, call):
     pay.pay_types = [x for x in pay.pay_types if x != t] if t in pay.pay_types else pay.pay_types + [t]
     save_config()
     await callAnswer(call, f"{PAY_TYPE_NAMES[t]}：{'已开启' if t in pay.pay_types else '已关闭'}")
-    await editMessage(call, _settings_text(), _settings_ikb())
+    await editMessage(call, fit(_settings_text()), _settings_ikb())
 
 
 @bot.on_callback_query(filters.regex(r'^paycfg:exp$') & owner_filter)
@@ -101,7 +103,7 @@ async def paycfg_expire(_, call):
         return
     await txt.delete()
     if txt.text == '/cancel':
-        return await editMessage(call, _settings_text(), _settings_ikb())
+        return await editMessage(call, fit(_settings_text()), _settings_ikb())
     try:
         minutes = int(txt.text.strip())
         if not 1 <= minutes <= 1440:
@@ -111,7 +113,7 @@ async def paycfg_expire(_, call):
                                  ikb([[('♻️ 重新输入', 'paycfg:exp'), ('🔙 返回', 'paycfg:m')]]))
     service.pay_config().order_expire_minutes = minutes
     save_config()
-    await editMessage(call, "✅ 已保存\n\n" + _settings_text(), _settings_ikb())
+    await editMessage(call, fit("✅ 已保存\n\n" + _settings_text()), _settings_ikb())
 
 
 # ---------- 订单（管理员） ----------
@@ -120,7 +122,7 @@ def order_detail_text(o) -> str:
     manual = MANUAL_REASONS.get(o.manual_reason, o.manual_reason) if o.manual_reason else "否"
     if o.status == STATUS_PAID and not o.manual_reason and (o.fulfill_attempts or 0) >= reconcile.MAX_FULFILL_ATTEMPTS:
         manual = MANUAL_REASONS[sql_pay_order.MANUAL_GAVE_UP]
-    return (f"🧾 **订单** `{o.out_trade_no}`\n\n"
+    return fit(f"🧾 **订单** `{o.out_trade_no}`\n\n"
             f"· 用户 | [{o.tg}](tg://user?id={o.tg})\n"
             f"· 商品 | #{o.product_id} {o.product_name}（{days_text(o.days)}）\n"
             f"· 开通动作 | {'注册' if o.action == 'register' else '续期'}\n"
@@ -134,7 +136,7 @@ def order_detail_text(o) -> str:
             f"· 取消 / 过期 | {_t(o.cancelled_at)} / {_t(o.expired_at)}\n"
             f"· 自动开通次数 | {o.fulfill_attempts or 0}\n"
             f"· 操作人 | {o.operator_tg or '-'}\n"
-            f"· 开通记录 | {o.fulfill_note or '-'}")
+            f"· 开通记录 | {short(o.fulfill_note or '-', 120)}")
 
 
 def order_detail_ikb(o, is_owner: bool):
@@ -152,12 +154,13 @@ def order_detail_ikb(o, is_owner: bool):
 
 def _order_line(o) -> str:
     flag = " ⚠️" if o.manual_reason else ""
-    return f"`{o.out_trade_no}` {STATUS_NAMES.get(o.status, o.status)}{flag} | {o.tg} | {o.product_name} | {o.amount}元 | " \
-           f"{o.created_at.strftime('%m-%d %H:%M')}"
+    return f"…{o.out_trade_no[-8:]} {STATUS_NAMES.get(o.status, o.status)}{flag} | {o.tg} | " \
+           f"{short(o.product_name, 10)} | {o.amount}元 | {o.created_at.strftime('%m-%d %H:%M')}"
 
 
-def _orders_view(title: str, orders, nav_row=None):
+def _orders_view(title: str, orders, nav_row=None, footer: str = ""):
     text = f"🧾 **{title}**\n\n" + ("\n".join(_order_line(o) for o in orders) if orders else "没有订单。")
+    text = fit(text + footer)
     rows = [[(f"{o.out_trade_no[-8:]} {STATUS_NAMES.get(o.status, o.status)} {o.amount}元", f'payo:v:{o.out_trade_no}')]
             for o in orders]
     if nav_row:
@@ -180,18 +183,26 @@ def list_view(status: str, page: int, day=None):
     return _orders_view(f"订单列表：{name}{day_text}（第 {page}/{pages} 页，共 {total} 笔）", rows, nav or None)
 
 
-def manual_view():
+def manual_view(page: int = 1):
     stuck_before = datetime.now() - timedelta(minutes=service.pay_config().order_expire_minutes) \
         - reconcile.STUCK_PENDING_GRACE
-    orders = sql_pay_order.get_manual_orders(stuck_before, reconcile.MAX_FULFILL_ATTEMPTS)
-    text, kb = _orders_view("需人工处理", orders)
-    return text + "\n\n包括：已付款但转人工 / 自动开通次数用完的订单，以及超时很久仍待支付（查单金额或商户号不符）的订单。", kb
+    orders = sql_pay_order.get_manual_orders(stuck_before, reconcile.MAX_FULFILL_ATTEMPTS, MANUAL_FETCH_LIMIT)
+    pages = max(1, (len(orders) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(max(page, 1), pages)
+    nav = []
+    if page > 1:
+        nav.append(('⬅️ 上一页', f'payo:man:{page - 1}'))
+    if page < pages:
+        nav.append(('➡️ 下一页', f'payo:man:{page + 1}'))
+    footer = "\n\n包括：已付款但转人工 / 自动开通次数用完的订单，以及超时很久仍待支付（查单金额或商户号不符）的订单。"
+    return _orders_view(f"需人工处理（第 {page}/{pages} 页，共 {len(orders)} 笔）",
+                        orders[(page - 1) * PAGE_SIZE: page * PAGE_SIZE], nav or None, footer)
 
 
 def _menu_ikb():
     status_rows = [[(STATUS_NAMES[s], f'payo:l:{s}:1') for s in ORDER_STATUSES[:3]],
                    [(STATUS_NAMES[s], f'payo:l:{s}:1') for s in ORDER_STATUSES[3:]]]
-    return ikb(status_rows + [[('📋 全部', 'payo:l:all:1'), ('🛠 需人工处理', 'payo:man')],
+    return ikb(status_rows + [[('📋 全部', 'payo:l:all:1'), ('🛠 需人工处理', 'payo:man:1')],
                               [('🔍 查单（订单号 / TG ID）', 'payo:q')],
                               [('🔙 返回主控', 'back_config')]])
 
@@ -215,10 +226,10 @@ async def payo_list(_, call):
     await editMessage(call, text, kb)
 
 
-@bot.on_callback_query(filters.regex(r'^payo:man$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^payo:man:\d+$') & admins_on_filter)
 async def payo_manual(_, call):
     await callAnswer(call, '🛠 需人工处理')
-    text, kb = manual_view()
+    text, kb = manual_view(int(call.data.split(':')[2]))
     await editMessage(call, text, kb)
 
 
@@ -369,7 +380,7 @@ async def pay_orders_cmd(_, msg):
     except ValueError:
         return await sendMessage(msg, "用法：`/pay_orders 状态 日期 页码`，如 `/pay_orders paid 2026-12-10`。\n"
                                       f"状态：all / manual / {' / '.join(ORDER_STATUSES)}")
-    text, kb = manual_view() if status == "manual" else list_view(status, page, day)
+    text, kb = manual_view(page) if status == "manual" else list_view(status, page, day)
     await sendMessage(msg, text, kb)
 
 
