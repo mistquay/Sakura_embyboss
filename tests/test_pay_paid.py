@@ -97,6 +97,8 @@ def test_notify_non_success_status_ignored(db, pay, client, gateway):
     assert db.order.get_order(o.out_trade_no).status == "pending"
 
 
+@pytest.mark.skipif(not DB_URL, reason="需要真实数据库的行锁：SQLite 桩跨线程共用一个连接，一个线程回滚会撤销另一个线程的"
+                                        "更新，不能模拟并发事务。设置 PAY_TEST_DB_URL 指向 MySQL 运行")
 def test_concurrent_paid_events_fulfil_once(db, pay, gateway, fulfiller):
     ex0 = datetime.now() + timedelta(days=5)
     o, _ = renew_order(db, gateway, ex=ex0)
@@ -110,15 +112,12 @@ def test_concurrent_paid_events_fulfil_once(db, pay, gateway, fulfiller):
 
     results = run(burst())
     assert results.count(service.RESULT_PAID) == 1
-    if DB_URL:  # MySQL：行锁让其余请求都看到已付款
-        assert set(results) <= {service.RESULT_PAID, service.RESULT_DUPLICATE}
-    else:  # SQLite 桩共用一个连接，并发事务可能互相打断（返回 error，网关会重推），但绝不会多开通
-        assert set(results) <= {service.RESULT_PAID, service.RESULT_DUPLICATE, service.RESULT_ERROR}
-    user = get_user(200)
-    assert abs((user.ex - (ex0 + timedelta(days=30))).total_seconds()) < 2
-    # 重复调用开通也不会再加天数
+    assert set(results) <= {service.RESULT_PAID, service.RESULT_DUPLICATE}
+    assert abs((get_user(200).ex - (ex0 + timedelta(days=30))).total_seconds()) < 2
+    # 再调用一次开通（模拟补偿重试）也不会再加天数
     assert run(fulfiller_call(o.out_trade_no)) == service.FULFILL_ALREADY
     assert abs((get_user(200).ex - (ex0 + timedelta(days=30))).total_seconds()) < 2
+    assert db.order.get_order(o.out_trade_no).status == "fulfilled"
 
 
 async def fulfiller_call(no):

@@ -111,6 +111,21 @@ try:
     job = scheduler.SCHEDULER.get_job("xserver_check_ex")
     assert job is not None, "xserver_check_ex 定时任务未注册"
 
+    # 付费商品模块：面板、对账任务、开通钩子、回调路由、默认关闭
+    for m in ("bot.modules.panel.pay_panel", "bot.modules.panel.pay_product_panel",
+              "bot.modules.panel.pay_admin_panel", "bot.scheduler.pay_reconcile", "bot.payments.fulfill"):
+        assert m in mods, f"缺少模块 {m}"
+    assert loaded_cfg.pay.status is False, "付费功能应默认关闭"
+    assert scheduler.SCHEDULER.get_job("pay_reconcile") is not None, "pay_reconcile 定时任务未注册"
+    from bot.payments import service as _pay_service  # noqa: E402
+    assert _pay_service.get_fulfiller() is not None, "开通钩子未安装"
+    assert "pay:buy" not in json.dumps(judge_start_ikb(False, False), ensure_ascii=False, default=str)
+    assert "pay:buy" in json.dumps(judge_start_ikb(False, False, True), ensure_ascii=False, default=str)
+    assert "pay:buy" in json.dumps(members_ikb(account=True, buy=True), ensure_ascii=False, default=str)
+    from bot.web import check as _web  # noqa: E402
+    _web.init_api()
+    assert any(getattr(r, "path", "") == "/pay/notify" for r in _web.app.routes), "缺少 /pay/notify 路由"
+
     print("FULL-IMPORT-CHECK: OK")
 finally:
     if _tmp_created:

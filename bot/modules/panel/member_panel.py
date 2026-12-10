@@ -17,6 +17,7 @@ from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.func_helper.register_queue import get_register_queue_manager, RegisterJob
 from bot.payments.fulfill import awaiting_register_order, paid_register_days
+from bot.payments.service import buy_visible
 from bot.func_helper.filters import user_in_group_on_filter
 from bot.func_helper.utils import members_info, cr_link_one, judge_admins, tem_deluser, pwd_create
 from bot.func_helper.fix_bottons import members_ikb, back_members_ikb, del_me_ikb, re_delme_ikb, \
@@ -105,11 +106,12 @@ async def members(_, call):
            f"**· 🍒 积分{sakura_b}** | {us}\n" \
            f"**· 💠 账号名称** | [{name}](tg://user?id={call.from_user.id})\n" \
            f"**· 🚨 到期时间** | {ex}"
+    buy = buy_visible(sql_get_emby(call.from_user.id))
     if not embyid:
         is_admin = judge_admins(call.from_user.id)
-        await editMessage(call, text, members_ikb(is_admin, False))
+        await editMessage(call, text, members_ikb(is_admin, False, buy))
     else:
-        await editMessage(call, text, members_ikb(account=True))
+        await editMessage(call, text, members_ikb(account=True, buy=buy))
 
 
 # 创建账户

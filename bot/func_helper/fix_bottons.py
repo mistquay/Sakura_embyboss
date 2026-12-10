@@ -13,14 +13,17 @@ cache = Cache()
 """start面板 ↓"""
 
 
-def judge_start_ikb(is_admin: bool, account: bool) -> InlineKeyboardMarkup:
+def judge_start_ikb(is_admin: bool, account: bool, buy: bool = False) -> InlineKeyboardMarkup:
     """
     start面板按钮
+    buy：显示「💳 购买」（付费开关打开且用户不是禁用状态，由调用方用 bot.payments.service.buy_visible 判断）
     """
     if not account:
         d = []
         d.append(['🎟️ 使用注册码', 'exchange'])
         d.append(['👑 创建账户', 'create'])
+        if buy:
+            d.append(['💳 购买', 'pay:buy'])
         d.append(['⭕ 换绑TG', 'changetg'])
         d.append(['🔍 绑定TG', 'bindtg'])
         from bot.modules.panel.xserver_panel import xserver_available
@@ -37,6 +40,8 @@ def judge_start_ikb(is_admin: bool, account: bool) -> InlineKeyboardMarkup:
             d.append(['🎟️ 使用分区码', 'partitioncode'])
         if _open.use_whitelist_code:
             d.append(['🔑 使用白名单码', 'wl_exchange'])
+        if buy:
+            d.append(['💳 购买', 'pay:buy'])
     if _open.checkin:
         d.append(['🎯 签到', 'checkin'])
     lines = array_chunk(d, 2)
@@ -55,7 +60,7 @@ judge_group_ikb = ikb([[('🌟 频道入口 ', f't.me/{chanel}', 'url'),
 """members ↓"""
 
 
-def members_ikb(is_admin: bool = False, account: bool = False) -> InlineKeyboardMarkup:
+def members_ikb(is_admin: bool = False, account: bool = False, buy: bool = False) -> InlineKeyboardMarkup:
     """
     判断用户面板
     """
@@ -69,10 +74,12 @@ def members_ikb(is_admin: bool = False, account: bool = False) -> InlineKeyboard
             normal.append([('🧪 体验服开号', 'xs:m')])
         if moviepilot.status:
             normal.append([('🍿 点播中心', 'download_center')])
+        if buy:
+            normal.append([('💳 购买续期', 'pay:buy')])
         normal.append([('♻️ 主界面', 'back_start')])
         return ikb(normal)
     else:
-        return judge_start_ikb(is_admin, account)
+        return judge_start_ikb(is_admin, account, buy)
         # return ikb(
         #     [[('👑 创建账户', 'create')], [('⭕ 换绑TG', 'changetg'), ('🔍 绑定TG', 'bindtg')],
         #      [('♻️ 主界面', 'back_start')]])
@@ -377,6 +384,8 @@ def config_preparation() -> InlineKeyboardMarkup:
          [(f'设置赠送资格天数({config.kk_gift_days}天)', 'set_kk_gift_days'), (f'设置活跃检测天数({config.activity_check_days}天)', 'set_activity_check_days')],
          [(f'设置封存账号天数({config.freeze_days}天)', 'set_freeze_days')],
          [(f'设置签到权限({checkin_lv_text})', 'set_checkin_lv')],
+         [('🛒 商品管理', 'payp:list'), ('💳 支付设置', 'paycfg:m')],
+         [('🧾 支付订单', 'payo:m')],
          [('🔙 返回', 'manage')]])
     return keyboard
 

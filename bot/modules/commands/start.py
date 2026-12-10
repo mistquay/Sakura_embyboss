@@ -16,6 +16,7 @@ from bot.func_helper.filters import user_in_group_filter, user_in_group_on_filte
 from bot.func_helper.msg_utils import deleteMessage, sendMessage, sendPhoto, callAnswer, editMessage
 from bot.func_helper.fix_bottons import group_f, judge_start_ikb, judge_group_ikb, cr_kk_ikb
 from bot.modules.extra import user_cha_ip
+from bot.payments.service import buy_visible
 from bot import bot, prefixes, group, bot_photo, ranks, sakura_b
 
 
@@ -76,6 +77,7 @@ async def p_start(_, msg):
         if not data:
             return await sendMessage(msg, "❌ 出现错误，请稍后再试")
         is_admin = judge_admins(msg.from_user.id)
+        buy = buy_visible(sql_get_emby(msg.from_user.id))
         name, lv, ex, us, embyid, pwd2 = data
         stat, all_user, tem, timing = await open_check()
         text = f"▎__欢迎进入用户面板！{msg.from_user.first_name}__\n\n" \
@@ -87,12 +89,12 @@ async def p_start(_, msg):
                f"**· 🎟️ 可注册席位** | {all_user - tem}\n"
         if not embyid:
             await asyncio.gather(deleteMessage(msg),
-                                 sendPhoto(msg, bot_photo, caption=text, buttons=judge_start_ikb(is_admin, False)))
+                                 sendPhoto(msg, bot_photo, caption=text, buttons=judge_start_ikb(is_admin, False, buy)))
         else:
             await asyncio.gather(deleteMessage(msg),
                                  sendPhoto(msg, bot_photo,
                                            f"**✨ 只有你想见我的时候我们的相遇才有意义**\n\n🍉__你好鸭 [{msg.from_user.first_name}](tg://user?id={msg.from_user.id}) 请选择功能__👇",
-                                           buttons=judge_start_ikb(is_admin, True)))
+                                           buttons=judge_start_ikb(is_admin, True, buy)))
 
 
 # 返回面板
@@ -100,10 +102,11 @@ async def p_start(_, msg):
 async def b_start(_, call):
     if await user_in_group_filter(_, call):
         is_admin = judge_admins(call.from_user.id)
+        buy = buy_visible(sql_get_emby(call.from_user.id))
         await asyncio.gather(callAnswer(call, "⭐ 返回start"),
                              editMessage(call,
                                          text=f"**✨ 只有你想见我的时候我们的相遇才有意义**\n\n🍉__你好鸭 [{call.from_user.first_name}](tg://user?id={call.from_user.id}) 请选择功能__👇",
-                                         buttons=judge_start_ikb(is_admin, account=True)))
+                                         buttons=judge_start_ikb(is_admin, account=True, buy=buy)))
     elif not await user_in_group_filter(_, call):
         await asyncio.gather(callAnswer(call, "⭐ 返回start"),
                              editMessage(call, text='💢 拜托啦！请先点击下面加入我们的群组和频道，然后再 /start 一下好吗？\n\n'
