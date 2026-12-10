@@ -128,6 +128,16 @@
       "*"
     ]
   },
+  "pay": {
+    "status": false,
+    "gateway_url": "https://pay.example.com/",
+    "pid": "1000",
+    "key": "",
+    "notify_domain": "bot.example.com",
+    "order_expire_minutes": 15,
+    "pay_types": ["alipay", "wxpay"],
+    "clientip": "127.0.0.1"
+  },
   "xservers": [
     {
       "id": "test",
