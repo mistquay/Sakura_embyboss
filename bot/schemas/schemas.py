@@ -250,12 +250,26 @@ class Xserver(BaseModel):
         return name.replace('测试服', '体验服')
 
 
+def normalize_owner_ids(value) -> List[int]:
+    """config.owner 可能是单个整数或整数列表，统一转成去重后的列表（保持顺序，第一个为主 owner）。"""
+    items = value if isinstance(value, (list, tuple, set)) else [value]
+    result = []
+    for item in items:
+        if item is None:
+            continue
+        owner_id = int(item)
+        if owner_id not in result:
+            result.append(owner_id)
+    return result
+
+
 class Config(BaseModel):
     bot_name: str
     bot_token: str
     owner_api: int
     owner_hash: str
-    owner: int
+    # 单个 TG ID（原写法）或 TG ID 列表（多个 owner）。保存时按原样写回，不改格式；判断一律用 owner_ids()
+    owner: Union[int, List[int]]
     group: List[int]
     main_group: str
     chanel: str
@@ -327,10 +341,22 @@ class Config(BaseModel):
     # 付费商品收款配置（默认关闭）
     pay: Pay = Field(default_factory=Pay)
 
+    @field_validator('owner')
+    @classmethod
+    def _check_owner(cls, v):
+        if isinstance(v, list) and not v:
+            raise ValueError("owner 列表不能为空")
+        return v
+
+    def owner_ids(self) -> List[int]:
+        """所有 owner 的 TG ID（兼容单个整数与列表两种写法）。"""
+        return normalize_owner_ids(self.owner)
+
     def __init__(self, **data):
         super().__init__(**data)
-        if self.owner in self.admins:
-            self.admins.remove(self.owner)
+        for owner_id in self.owner_ids():
+            while owner_id in self.admins:
+                self.admins.remove(owner_id)
 
     @classmethod
     def load_config(cls):

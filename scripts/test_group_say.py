@@ -127,6 +127,18 @@ class GroupSayTests(unittest.TestCase):
         self.assertEqual(buttons, [[('Group-1001', 'gs:pick:-1001')],
                                    [('Group-1002', 'gs:pick:-1002')]])
 
+    def test_owner_may_be_single_id_or_list(self):
+        old = config.owner
+        try:
+            config.owner = [7, 1]
+            self.assertTrue(gs._is_owner(7) and gs._is_owner(1))
+            self.assertFalse(gs._is_owner(3))
+            config.owner = 1
+            self.assertTrue(gs._is_owner(1))
+            self.assertFalse(gs._is_owner(7))
+        finally:
+            config.owner = old
+
     def test_non_admin_and_group_context_cannot_start(self):
         run(gs.group_say_command(None, Message(uid=3)))
         run(gs.group_say_pick(None, call(uid=3)))

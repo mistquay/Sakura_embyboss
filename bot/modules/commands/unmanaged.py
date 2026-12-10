@@ -11,11 +11,16 @@ from bot.func_helper.msg_utils import callAnswer
 from bot.sql_helper.sql_emby import sql_managed_emby_ids
 
 
+def _is_owner(uid) -> bool:
+    owner = config.owner  # 单个 TG ID 或列表
+    return uid in (owner if isinstance(owner, (list, tuple, set)) else [owner])
+
+
 def _authorized(update):
     user = update.from_user
     message = getattr(update, 'message', None) or update
     return bool(user and message.chat.id == user.id
-                and (user.id == config.owner or user.id in config.admins))
+                and (_is_owner(user.id) or user.id in config.admins))
 
 
 def _normalize_id(value):

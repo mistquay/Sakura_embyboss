@@ -62,6 +62,7 @@ def _install_stubs():
     bot.LOGGER = logging.getLogger("bot-test")
     bot._open = SimpleNamespace(all_user=100, tem=0)
     bot.owner = 1
+    bot.owners = [1, 2]  # 两个 owner：验证列表写法下第二个 owner 也有 owner 权限
     bot.admins = [9]
     bot.group = [-1001]
     bot.prefixes = ['/']

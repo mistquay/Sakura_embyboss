@@ -23,7 +23,14 @@ bot_name = config.bot_name
 bot_token = config.bot_token
 owner_api = config.owner_api
 owner_hash = config.owner_hash
-owner = config.owner
+# owner 可以是单个 TG ID 或列表。权限判断一律用 owners / is_owner()；
+# owner 只保留为「主 owner」（列表第一个），用于只该发给一个人的场合（如带密钥的配置备份）
+owners = config.owner_ids()
+owner = owners[0]
+
+
+def is_owner(uid) -> bool:
+    return uid in owners
 group = config.group
 main_group = config.main_group
 chanel = config.chanel

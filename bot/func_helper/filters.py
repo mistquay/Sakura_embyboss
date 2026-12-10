@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 from pyrogram.errors import BadRequest
 from pyrogram.filters import create
-from bot import admins, owner, group, LOGGER
+from bot import admins, owners, group, LOGGER
 from pyrogram.enums import ChatMemberStatus
 
 
@@ -31,7 +31,7 @@ async def _is_authorized_group_user(client, update, notify=False) -> bool:
     uid = _user_id(update)
     if uid is None:
         return False
-    if uid == owner or uid in admins:
+    if uid in owners or uid in admins:
         return True
 
     lookup_failed = False
@@ -69,18 +69,18 @@ async def _is_authorized_group_user(client, update, notify=False) -> bool:
 async def admins_on_filter(filt, client, update) -> bool:
     """过滤 admins 中的 ID，包括 owner。"""
     uid = _user_id(update)
-    return bool(uid == owner or uid in admins)
+    return bool(uid in owners or uid in admins)
 
 
 async def owner_on_filter(filt, client, update) -> bool:
-    """只放行 owner（不含普通管理员）。"""
-    return _user_id(update) == owner
+    """只放行 owner（config.owner 可以是单个 TG ID 或列表；不含普通管理员）。"""
+    return _user_id(update) in owners
 
 
 async def admins_filter(update):
     """过滤 admins 中的 ID，包括 owner。"""
     uid = _user_id(update)
-    return bool(uid == owner or uid in admins)
+    return bool(uid in owners or uid in admins)
 
 
 async def user_in_group_filter(client, update):

@@ -6,7 +6,7 @@ import asyncio
 
 from pyrogram import filters
 
-from bot import bot, _open, save_config, bot_photo, LOGGER, bot_name, admins, owner, config
+from bot import bot, _open, save_config, bot_photo, LOGGER, bot_name, admins, owners, config
 from bot.func_helper.filters import admins_on_filter
 from bot.schemas import ExDate
 from bot.sql_helper.sql_code import sql_count_code, sql_count_code_types, sql_count_p_code, sql_delete_all_unused, sql_delete_unused_by_days
@@ -390,8 +390,8 @@ async def ch_link(_, call):
     text = f'**🎫 常用code数据：\n• 已使用 - {a}  | • 未使用 - {e}\n• 月码 - {b}   | • 季码 - {c} \n• 半年码 - {d}  | • 年码 - {f}**'
     text += f'\n\n**📦 按类型统计：**\n{_format_code_type_counts(type_stats)}'
     ls = []
-    admins.append(owner)
-    for i in admins:
+    # 不再临时改 admins 列表：管理员 + 所有 owner（去重）
+    for i in admins + [o for o in owners if o not in admins]:
         name = await bot.get_chat(i)
         a, b, c, d, f ,e= sql_count_code(i)
         type_stats = sql_count_code_types(i) or {
@@ -405,9 +405,8 @@ async def ch_link(_, call):
         )
         f = [f"🔎 {name.first_name}", f"ch_admin_link-{i}"]
         ls.append(f)
-    if call.from_user.id == owner:
+    if call.from_user.id in owners:
         ls.append(["🚮 删除未使用码", "delete_codes"])
-    admins.remove(owner)
     keyboard = ch_link_ikb(ls)
     text += '\n详情查询 👇'
 
@@ -417,7 +416,7 @@ async def ch_link(_, call):
 @bot.on_callback_query(filters.regex('delete_codes') & admins_on_filter)
 async def delete_unused_codes(_, call):
     await callAnswer(call, '⚠️ 请确认要删除码的类别')
-    if call.from_user.id != owner:
+    if call.from_user.id not in owners:
         return await callAnswer(call, '🚫 不可以哦！ 你又不是owner', True)
     
     await editMessage(call, 
@@ -462,7 +461,7 @@ async def delete_unused_codes(_, call):
 @bot.on_callback_query(filters.regex('ch_admin_link'))
 async def ch_admin_link(client, call):
     i = int(call.data.split('-')[1])
-    if call.from_user.id != owner and call.from_user.id != i:
+    if call.from_user.id not in owners and call.from_user.id != i:
         return await callAnswer(call, '🚫 你怎么偷窥别人呀! 你又不是owner', True)
     await callAnswer(call, f'💫 管理员 {i} 的注册码')
     a, b, c, d, f, e= sql_count_code(i)

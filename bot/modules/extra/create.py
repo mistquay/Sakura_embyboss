@@ -4,7 +4,7 @@ from datetime import datetime
 from pyrogram import filters
 from pyrogram.types import CallbackQuery
 
-from bot import bot, prefixes, LOGGER, emby_line, owner, bot_photo, schedall, config
+from bot import bot, prefixes, LOGGER, emby_line, owners, bot_photo, schedall, config
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.fix_bottons import uinfo_ikb, uinfo_delete_confirm_ikb, close_it_ikb
@@ -46,9 +46,13 @@ async def login_account(_, msg):
                 f'• 当前线路 | \n{emby_line}\n\n'
                 f'• 到期时间 | {ex}**')
 
-            if msg.from_user.id != owner:
-                await bot.send_message(owner,
-                                       f"®️ 管理员 {msg.from_user.first_name} - `{msg.from_user.id}` 已经创建了一个非tg绑定用户 #{name} 有效期**{days}**天")
+            if msg.from_user.id not in owners:
+                for owner_id in owners:  # 管理员操作通知发给每个 owner
+                    try:
+                        await bot.send_message(owner_id,
+                                               f"®️ 管理员 {msg.from_user.first_name} - `{msg.from_user.id}` 已经创建了一个非tg绑定用户 #{name} 有效期**{days}**天")
+                    except Exception as e:
+                        LOGGER.error(f"通知 owner {owner_id} 失败: {e}")
             LOGGER.info(
                 f"【创建非tg账户】：管理员 {msg.from_user.first_name}[{msg.from_user.id}] - 建立了账户 {name}，有效期{days}天 ")
 

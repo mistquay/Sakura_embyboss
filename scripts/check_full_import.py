@@ -43,7 +43,9 @@ CFG_PATH = ROOT / "config.json"
 _tmp_created = not CFG_PATH.exists()
 cfg = {
     "bot_name": "importcheckbot", "bot_token": "1:token", "owner_api": 1,
-    "owner_hash": "h", "owner": 1, "group": [-1001], "main_group": "g",
+    "owner_hash": "h", "owner": int(os.getenv("IMPORT_CHECK_OWNER", "1")) if "," not in os.getenv(
+        "IMPORT_CHECK_OWNER", "1") else [int(x) for x in os.getenv("IMPORT_CHECK_OWNER").split(",")],
+    "group": [-1001], "main_group": "g",
     "chanel": "c", "bot_photo": "", "money": "花币",
     "emby_api": "k", "emby_url": "http://main:8096", "emby_line": "main.line",
     "db_host": "localhost", "db_user": "u", "db_pwd": "p", "db_name": "d",
@@ -110,6 +112,13 @@ try:
     from bot.func_helper.scheduler import scheduler  # noqa: E402
     job = scheduler.SCHEDULER.get_job("xserver_check_ex")
     assert job is not None, "xserver_check_ex 定时任务未注册"
+
+    # owner：单个整数或列表（IMPORT_CHECK_OWNER=1,2 时验证列表写法），保存后格式不变
+    import bot as _bot_pkg  # noqa: E402
+    assert _bot_pkg.owners == loaded_cfg.owner_ids() and _bot_pkg.owner == _bot_pkg.owners[0]
+    assert json.loads(CFG_PATH.read_text(encoding="utf-8"))["owner"] == cfg["owner"], "owner 格式被改写"
+    # config.json 里没有 pay 段（线上现状）：照常启动，付费功能关闭
+    assert "pay" not in cfg
 
     # 付费商品模块：面板、对账任务、开通钩子、回调路由、默认关闭
     for m in ("bot.modules.panel.pay_panel", "bot.modules.panel.pay_product_panel",

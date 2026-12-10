@@ -34,6 +34,7 @@ class Logger:
 bot_stub = types.ModuleType("bot")
 bot_stub.admins = [9]
 bot_stub.owner = 1
+bot_stub.owners = [1]
 bot_stub.group = [-1001, -1002]
 bot_stub.LOGGER = Logger()
 sys.modules["bot"] = bot_stub
@@ -89,7 +90,7 @@ class GroupFilterTests(unittest.TestCase):
     def setUp(self):
         filters_module.group = [-1001, -1002]
         filters_module.admins = [9]
-        filters_module.owner = 1
+        filters_module.owners = [1]
 
     def test_restricted_group_member_is_allowed(self):
         member = types.SimpleNamespace(status=Status.RESTRICTED, is_member=True)
@@ -135,6 +136,14 @@ class GroupFilterTests(unittest.TestCase):
 
         self.assertFalse(allowed)
         self.assertIn("请先加入授权群组", update.alerts[0][0])
+
+    def test_multiple_owners_all_pass_owner_and_admin_filters(self):
+        filters_module.owners = [1, 5]
+        for uid in (1, 5):
+            self.assertTrue(run(filters_module.owner_filter(None, None, FakeUpdate(uid))))
+            self.assertTrue(run(filters_module.admins_on_filter(None, None, FakeUpdate(uid))))
+        self.assertFalse(run(filters_module.owner_filter(None, None, FakeUpdate(9))))
+        self.assertFalse(run(filters_module.owner_filter(None, None, FakeUpdate(100))))
 
     def test_owner_filter_rejects_admins_and_users(self):
         self.assertTrue(run(filters_module.owner_filter(None, None, FakeUpdate(1))))

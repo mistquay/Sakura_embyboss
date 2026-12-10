@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from asyncio import sleep
 from pyrogram import filters
 from pyrogram.errors import FloodWait
-from bot import bot, prefixes, bot_photo, LOGGER, owner, group
+from bot import bot, prefixes, bot_photo, LOGGER, owners, group
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.utils import tem_deluser, split_long_message
@@ -148,7 +148,7 @@ async def sync_emby_unbound(_, msg):
     LOGGER.info(f"{sign_name} 扫描未绑定Bot任务结束，共检索出 {b} 个账户， {a}个未绑定，耗时：{times:.3f}s")
 
 
-@bot.on_message(filters.command('bindall_id', prefixes) & filters.user(owner))
+@bot.on_message(filters.command('bindall_id', prefixes) & filters.user(owners))
 async def bindall_id(_, msg):
     await deleteMessage(msg)
     send = await msg.reply(f'** 一键更新用户们Emby_id，正在启动ing，请等待运行结束......**')
@@ -264,7 +264,7 @@ async def kick_not_emby(_, msg):
                 except Exception as e:
                     LOGGER.info(f"踢出 {cmember} 失败，原因: {e}")
                     pass
-@bot.on_message(filters.command('restore_from_db', prefixes) & filters.user(owner))
+@bot.on_message(filters.command('restore_from_db', prefixes) & filters.user(owners))
 async def restore_from_db(_, msg):
     await deleteMessage(msg)
     try:
@@ -381,7 +381,7 @@ async def scan_embyname(_, msg):
         f"{sign_name} 扫描重复用户名任务结束，共发现 {len(duplicate_names)} 个重复用户名")
 
 
-@bot.on_message(filters.command('unbanall', prefixes) & filters.user(owner))
+@bot.on_message(filters.command('unbanall', prefixes) & filters.user(owners))
 async def unban_all_users(_, msg):
     """
     解除所有用户的禁用状态
@@ -474,7 +474,7 @@ async def unban_all_users(_, msg):
         LOGGER.info(f"【解除所有用户禁用状态任务结束】 - {sign_name} 共检索出 {len(allusers)} 个 Emby 账户\n成功解禁 {unban_user_in_emby_count} 个Emby账户\n成功设置等级 {unban_user_in_bot_count}个用户\n耗时：{times:.3f}s")
 
 
-@bot.on_message(filters.command('banall', prefixes) & filters.user(owner))
+@bot.on_message(filters.command('banall', prefixes) & filters.user(owners))
 async def ban_all_users(_, msg):
     """
     禁用所有用户
@@ -565,7 +565,7 @@ async def ban_all_users(_, msg):
         LOGGER.info(f"【禁用所有用户任务结束】 - {sign_name} 共检索出 {len(allusers)} 个 Emby 账户\n成功禁用 {ban_user_in_emby_count} 个Emby账户\n成功设置等级 {ban_user_in_bot_count}个用户\n耗时：{times:.3f}s")
 
 
-@bot.on_message(filters.command('paolu', prefixes) & filters.user(owner))
+@bot.on_message(filters.command('paolu', prefixes) & filters.user(owners))
 async def delete_all_users(_, msg):
     """
     跑路命令：从 Emby 库中查询出所有用户，和数据库中用户对比，删除数据库中用户

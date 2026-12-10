@@ -227,6 +227,17 @@ class UnmanagedTests(unittest.TestCase):
         run(um.unmanaged_command(None, Message(uid=1)))
         self.assertEqual(service.calls, 1)
 
+    def test_any_owner_in_list_can_scan(self):
+        old = config.owner
+        try:
+            config.owner = [8, 1]
+            run(um.unmanaged_command(None, Message(uid=8)))
+            self.assertEqual(service.calls, 1)
+            run(um.unmanaged_command(None, Message(uid=3)))
+            self.assertEqual(service.calls, 1)
+        finally:
+            config.owner = old
+
     def test_panel_checks_permission_and_privacy(self):
         for uid, chat_id in ((3, 3), (2, -1001)):
             call = types.SimpleNamespace(from_user=types.SimpleNamespace(id=uid),

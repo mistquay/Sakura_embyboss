@@ -50,3 +50,59 @@ def test_invalid_values(bad):
 
 def test_empty_key_is_none():
     assert Pay(key="").key is None
+
+
+# ---------- owner：单个整数或列表 ----------
+
+def test_owner_single_int_kept_as_int(tmp_path, monkeypatch):
+    data = example_config()
+    data["owner"] = 1000
+    data["admins"] = [1000, 9]
+    cfg = Config(**data)
+    assert cfg.owner_ids() == [1000] and cfg.admins == [9]
+    monkeypatch.chdir(tmp_path)
+    cfg.save_config()
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert saved["owner"] == 1000  # 原来的单个整数不被改写成列表
+
+
+def test_owner_list_recognised_and_kept(tmp_path, monkeypatch):
+    data = example_config()
+    data["owner"] = [1000, 2000]
+    data["admins"] = [2000, 9]
+    cfg = Config(**data)
+    assert cfg.owner_ids() == [1000, 2000] and cfg.admins == [9]
+    monkeypatch.chdir(tmp_path)
+    cfg.save_config()
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert saved["owner"] == [1000, 2000]
+    assert Config.load_config().owner_ids() == [1000, 2000]
+
+
+def test_owner_invalid_values():
+    data = example_config()
+    for bad in ([], "abc", [1, "x"]):
+        data["owner"] = bad
+        with pytest.raises(ValueError):
+            Config(**data)
+
+
+def test_normalize_owner_ids():
+    from bot.schemas.schemas import normalize_owner_ids
+    assert normalize_owner_ids(5) == [5]
+    assert normalize_owner_ids([5, 6, 5]) == [5, 6]
+    assert 7 not in normalize_owner_ids([5, 6])
+
+
+def test_config_without_pay_section_uses_defaults(tmp_path, monkeypatch):
+    """线上 config.json 没有 pay 段：照常加载，付费功能关闭，其它字段不受影响。"""
+    data = example_config()
+    data.pop("pay", None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    cfg = Config.load_config()
+    assert cfg.pay.status is False and cfg.pay.gateway_ready() is False and cfg.pay.key is None
+    cfg.save_config()  # Bot 启动时会 save_config()：写出默认 pay 段，状态仍是关闭
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert saved["pay"]["status"] is False and saved["pay"]["key"] is None
+    assert saved["owner"] == data["owner"]

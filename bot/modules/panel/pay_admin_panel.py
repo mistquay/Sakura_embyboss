@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pyrogram import filters
 from pyrogram.helpers import ikb
 
-from bot import LOGGER, api, bot, owner, prefixes, save_config
+from bot import LOGGER, api, bot, owners, prefixes, save_config
 from bot.func_helper.filters import admins_on_filter, owner_filter
 from bot.func_helper.msg_utils import callAnswer, callListen, editMessage, sendMessage
 from bot.payments import reconcile, service
@@ -255,7 +255,7 @@ async def payo_query(_, call):
         return await editMessage(call, MENU_TEXT, _menu_ikb())
     order, orders = lookup(txt.text)
     if order is not None:
-        return await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id == owner))
+        return await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id in owners))
     if orders is not None:
         text, kb = _orders_view(f"用户 {txt.text.strip()} 最近的订单", orders)
         return await editMessage(call, text, kb)
@@ -268,7 +268,7 @@ async def payo_view(_, call):
     if order is None:
         return await callAnswer(call, '订单不存在', True)
     await callAnswer(call, '🧾 订单详情')
-    await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id == owner))
+    await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id in owners))
 
 
 @bot.on_callback_query(filters.regex(rf'^payo:gq:{NO_RE}$') & admins_on_filter)
@@ -299,7 +299,7 @@ async def payo_retry(_, call):
     await callAnswer(call, text, True)
     order = sql_pay_order.get_order(no)
     if order is not None:
-        await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id == owner))
+        await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id in owners))
 
 
 @bot.on_callback_query(filters.regex(rf'^payo:cl:{NO_RE}$') & admins_on_filter)
@@ -321,7 +321,7 @@ async def payo_close_ok(_, call):
         if result == service.CANCEL_OK:
             await service.send_user_message(order.tg, f"ℹ️ 你的订单已被管理员关闭，二维码已失效。\n订单号：`{no}`")
         latest = sql_pay_order.get_order(no) or order
-        await editMessage(call, order_detail_text(latest), order_detail_ikb(latest, call.from_user.id == owner))
+        await editMessage(call, order_detail_text(latest), order_detail_ikb(latest, call.from_user.id in owners))
 
 
 @bot.on_callback_query(filters.regex(rf'^payo:mp:{NO_RE}$') & owner_filter)
@@ -353,7 +353,7 @@ async def pay_order_cmd(_, msg):
         return await sendMessage(msg, "用法：`/pay_order 订单号` 或 `/pay_order TGID`")
     order, orders = lookup(msg.command[1])
     if order is not None:
-        return await sendMessage(msg, order_detail_text(order), order_detail_ikb(order, msg.from_user.id == owner))
+        return await sendMessage(msg, order_detail_text(order), order_detail_ikb(order, msg.from_user.id in owners))
     if orders is not None:
         text, kb = _orders_view(f"用户 {msg.command[1]} 最近的订单", orders)
         return await sendMessage(msg, text, kb)

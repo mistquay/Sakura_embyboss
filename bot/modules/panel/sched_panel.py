@@ -5,7 +5,7 @@ import requests
 from pyrogram import filters
 from pyrogram.types import Message
 
-from bot import bot, sakura_b, schedall, save_config, prefixes, _open, owner, LOGGER, auto_update, group
+from bot import bot, sakura_b, schedall, save_config, prefixes, _open, owners, LOGGER, auto_update, group
 from bot.func_helper.filters import admins_on_filter, user_in_group_on_filter
 from bot.func_helper.fix_bottons import sched_buttons, plays_list_button
 from bot.func_helper.msg_utils import callAnswer, editMessage, deleteMessage, warmup_peer_cache
@@ -108,7 +108,7 @@ async def check_ex_admin(_, msg):
 
 
 # bot数据库手动备份
-@bot.on_message(filters.command('backup_db', prefixes) & filters.user(owner))
+@bot.on_message(filters.command('backup_db', prefixes) & filters.user(owners))
 async def manual_backup_db(_, msg):
     await asyncio.gather(deleteMessage(msg), auto_backup_db())
 

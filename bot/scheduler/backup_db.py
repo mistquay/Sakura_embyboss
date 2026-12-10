@@ -50,6 +50,7 @@ class DbBackupUtils:
         backup_file = await DbBackupUtils.backup_db()
         if backup_file is not None:
             LOGGER.info(f'BOT数据库备份完毕')
+            # 备份文件里有 bot token、数据库和支付密钥，只发给主 owner（config.owner 的第一个），不扩散给所有 owner
             try:
                 await asyncio.gather(bot.send_document(
                     chat_id=owner,

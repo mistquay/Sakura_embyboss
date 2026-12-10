@@ -2,7 +2,7 @@
 bot_commands - 初始化设置命令
 """
 import asyncio
-from bot import owner, admins, group, LOGGER, user_p, admin_p, owner_p, bot
+from bot import owners, admins, group, LOGGER, user_p, admin_p, owner_p, bot
 from pyrogram.types import BotCommandScopeChatMember, BotCommandScopeChat, BotCommandScopeAllPrivateChats, \
     BotCommandScopeAllGroupChats
 
@@ -41,10 +41,11 @@ class BotCommands:
                     await client.set_bot_commands(admin_p, scope=BotCommandScopeChat(chat_id=admin_id))
                 except:
                     pass
-            try:
-                await client.set_bot_commands(owner_p, scope=BotCommandScopeChat(chat_id=owner))
-            except:
-                pass
+            for owner_id in owners:
+                try:
+                    await client.set_bot_commands(owner_p, scope=BotCommandScopeChat(chat_id=owner_id))
+                except:
+                    pass
             # 群组
             for i in group:
                 for admin_id in admins:
@@ -53,11 +54,12 @@ class BotCommands:
                                                       scope=BotCommandScopeChatMember(chat_id=i, user_id=admin_id))
                     except:
                         pass
-                try:
-                    await client.set_bot_commands(owner_p,
-                                                  scope=BotCommandScopeChatMember(chat_id=i, user_id=owner))
-                except:
-                    pass
+                for owner_id in owners:
+                    try:
+                        await client.set_bot_commands(owner_p,
+                                                      scope=BotCommandScopeChatMember(chat_id=i, user_id=owner_id))
+                    except:
+                        pass
             LOGGER.info("————初始化 命令显示 done————")
         except ConnectionError as e:
             LOGGER.error(f'命令初始化错误：{e}')

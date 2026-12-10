@@ -5,7 +5,7 @@ kk - 纯装x
 import pyrogram
 from pyrogram import filters
 from pyrogram.errors import BadRequest
-from bot import bot, prefixes, owner, admins, LOGGER, extra_emby_libs, config
+from bot import bot, prefixes, owners, admins, LOGGER, extra_emby_libs, config
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.fix_bottons import cr_kk_ikb, gog_rester_ikb
@@ -22,7 +22,7 @@ async def user_info(_, msg):
         try:
             uid = int(msg.command[1])
             if not msg.sender_chat:
-                if msg.from_user.id != owner and uid == owner:
+                if msg.from_user.id not in owners and uid in owners:
                     return await sendMessage(msg,
                                              f"⭕ [{msg.from_user.first_name}](tg://user?id={msg.from_user.id})！不可以偷窥主人",
                                              timer=60)
@@ -43,7 +43,7 @@ async def user_info(_, msg):
     else:
         uid = msg.reply_to_message.from_user.id
         try:
-            if msg.from_user.id != owner and uid == owner:
+            if msg.from_user.id not in owners and uid in owners:
                 return await msg.reply(
                     f"⭕ [{msg.from_user.first_name}](tg://user?id={msg.from_user.id})！不可以偷窥主人")
         except AttributeError:

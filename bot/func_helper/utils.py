@@ -1,6 +1,6 @@
 import pytz
 
-from bot import bot, _open, save_config, owner, admins, bot_name, ranks, schedall, group, config
+from bot import bot, _open, save_config, owners, admins, bot_name, ranks, schedall, group, config
 from bot.sql_helper.sql_code import sql_add_code
 from bot.sql_helper.sql_emby import sql_get_emby
 from cacheout import Cache
@@ -14,7 +14,7 @@ def judge_admins(uid):
     :param uid: tg_id
     :return: bool
     """
-    if uid != owner and uid not in admins and uid not in group:
+    if uid not in owners and uid not in admins and uid not in group:
         return False
     else:
         return True

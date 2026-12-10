@@ -329,3 +329,18 @@ def test_panel_texts_fit_caption_limit(ui, db):
         assert tg_len(ui.last("edit")[1]) <= CAPTION_LIMIT, data
     click(OWNER, "paycfg:m")
     assert tg_len(ui.last("edit")[1]) <= CAPTION_LIMIT
+
+
+def test_second_owner_in_list_has_owner_rights(ui, db, monkeypatch):
+    """conftest 里 owners = [1, 2]：第二个 owner 也能用商品管理、支付设置、手动补单，管理员仍被拒。"""
+    second = 2
+    assert click(second, "payp:list") == "payp_list"
+    monkeypatch.setattr(bot, "pay", make_pay(status=False))
+    click(second, "paycfg:st")
+    assert bot.pay.status is True
+    add_user(USER)
+    p = add_product()
+    o = run(service.start_order(USER, p.id, "alipay", gateway=ui.gateway)).order
+    click(second, f"payo:v:{o.out_trade_no}")
+    assert f"payo:mp:{o.out_trade_no}" in ui.callbacks()
+    assert click(ADMIN, "payp:list") == "pay_owner_only"

@@ -80,6 +80,7 @@ def boot():
     bot_stub.owner_api = 1
     bot_stub.owner_hash = "h"
     bot_stub.owner = 1
+    bot_stub.owners = [1]
     bot_stub.group = [-1001]
     bot_stub.main_group = "g"
     bot_stub.money = "花币"
