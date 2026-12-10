@@ -9,6 +9,7 @@ from bot.schemas import Yulv
 from bot.func_helper.emby import emby
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.fix_bottons import register_code_ikb
+from bot.func_helper.renew_rule import apply_renew
 from bot.func_helper.msg_utils import sendMessage, sendPhoto
 from bot.sql_helper.sql_code import Code
 from bot.sql_helper.sql_emby import sql_get_emby, Emby
@@ -97,24 +98,16 @@ def _redeem_renew_code_atomic(register_code: str, user_id: int):
         code.used = user_id
         code.usedtime = now
 
-        current_ex = user.ex or now
-        expired = now > current_ex
-        if expired:
-            ex_new = now + timedelta(days=code.us)
-            if user.lv == 'c':
-                user.lv = 'b'
-        else:
-            ex_new = current_ex + timedelta(days=code.us)
-
-        user.ex = ex_new
+        # 续期规则与付费续期共用（bot/func_helper/renew_rule.py）
+        outcome = apply_renew(user, code.us, now)
         session.commit()
         return {
             "status": "ok",
             "issuer_tg": code.tg,
             "days": code.us,
-            "ex_new": ex_new,
+            "ex_new": outcome.ex_new,
             "embyid": user.embyid,
-            "restore_policy": expired,
+            "restore_policy": outcome.restore_policy,
         }
 
 

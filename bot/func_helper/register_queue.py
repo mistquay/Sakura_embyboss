@@ -19,6 +19,10 @@ class RegisterJob:
     stats: bool
     days: int
     status_message: object
+    # 付费注册：已付款订单号。付款前已检查过注册名额，这里跳过名额 / 排队上限 / 注册资格检查
+    paid_order: Optional[str] = None
+    # 入队时是否占用了注册名额（付费任务不占），worker 结束时据此释放
+    reserved_slot: bool = False
 
 
 class RegisterQueueManager:
@@ -60,15 +64,18 @@ class RegisterQueueManager:
         async with self._lock:
             if job.user_id in self._busy_users:
                 return False, "duplicate", None
-            current_tem = int(_open.tem or 0)
-            if current_tem + self._reserved_slots >= _open.all_user:
-                return False, "slot_full", None
-            if self._queue.qsize() >= self._max_waiting_queue_size_locked():
-                return False, "queue_full", None
+            if not job.paid_order:
+                current_tem = int(_open.tem or 0)
+                if current_tem + self._reserved_slots >= _open.all_user:
+                    return False, "slot_full", None
+                if self._queue.qsize() >= self._max_waiting_queue_size_locked():
+                    return False, "queue_full", None
 
             ahead = self._active_jobs + self._queue.qsize()
             self._busy_users.add(job.user_id)
-            self._reserved_slots += 1
+            if not job.paid_order:
+                self._reserved_slots += 1
+                job.reserved_slot = True
             await self._queue.put(job)
             return True, "queued", ahead + 1
 
@@ -87,7 +94,8 @@ class RegisterQueueManager:
                 async with self._lock:
                     self._active_jobs = max(0, self._active_jobs - 1)
                     self._busy_users.discard(job.user_id)
-                    self._reserved_slots = max(0, self._reserved_slots - 1)
+                    if job.reserved_slot:
+                        self._reserved_slots = max(0, self._reserved_slots - 1)
                 self._queue.task_done()
 
     async def _process_job(self, job: RegisterJob):
@@ -97,9 +105,9 @@ class RegisterQueueManager:
                 return await self._safe_edit(job.status_message, "⚠️ 数据库没有你，请重新 /start录入")
             if current.embyid:
                 return await self._safe_edit(job.status_message, "💦 你已经有账户啦！请勿重复注册。")
-            if not job.stats and int(current.us or 0) <= 0:
+            if not job.paid_order and not job.stats and int(current.us or 0) <= 0:
                 return await self._safe_edit(job.status_message, "🤖 当前没有可用注册资格，请重新领取注册码后再试。")
-            if _open.tem >= _open.all_user:
+            if not job.paid_order and _open.tem >= _open.all_user:
                 return await self._safe_edit(
                     job.status_message,
                     f'**🚫 很抱歉，剩余可注册总数({_open.tem})，已达总注册限制({_open.all_user})。**',
@@ -127,7 +135,9 @@ class RegisterQueueManager:
                 await self._rollback_created_account(job.user_id, eid, "创建后检测到账户状态已变化")
                 return await self._safe_edit(job.status_message, '⚠️ 账户状态已变化，请重新打开面板确认。')
 
-            if job.stats:
+            if job.paid_order:
+                updated, ex = self._complete_paid_register(job, eid, pwd, ex)
+            elif job.stats:
                 updated = sql_update_emby(
                     Emby.tg == job.user_id,
                     embyid=eid,
@@ -175,6 +185,17 @@ class RegisterQueueManager:
                 f'{emby_line}\n\n'
                 f'**·【服务器】 - 查看线路和密码**',
             )
+
+    @staticmethod
+    def _complete_paid_register(job: RegisterJob, emby_id: str, pwd: str, ex):
+        """付费注册：写 emby 行和订单 paid -> fulfilled 在同一事务里完成。"""
+        from bot.payments.fulfill import complete_paid_register
+        ok, reason, ex_final = complete_paid_register(job.paid_order, job.user_id, emby_id, job.username, pwd,
+                                                      job.pwd2, ex)
+        if not ok:
+            LOGGER.warning(f"付费注册写库未完成: tg={job.user_id}, order={job.paid_order}, reason={reason}")
+            return False, ex
+        return True, ex_final
 
     async def _safe_edit(self, message, text: str, buttons=None):
         result = await editMessage(message, text, buttons)

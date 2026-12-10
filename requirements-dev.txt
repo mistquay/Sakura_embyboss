@@ -1,0 +1,5 @@
+# 只用于本地测试（tests/ 目录，pytest），生产镜像不需要
+-r requirements.txt
+pytest
+aioresponses
+httpx

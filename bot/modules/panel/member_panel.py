@@ -16,6 +16,7 @@ from pyrogram import filters
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.func_helper.register_queue import get_register_queue_manager, RegisterJob
+from bot.payments.fulfill import awaiting_register_order, paid_register_days
 from bot.func_helper.filters import user_in_group_on_filter
 from bot.func_helper.utils import members_info, cr_link_one, judge_admins, tem_deluser, pwd_create
 from bot.func_helper.fix_bottons import members_ikb, back_members_ikb, del_me_ikb, re_delme_ikb, \
@@ -30,8 +31,8 @@ from bot.sql_helper.sql_code import sql_count_c_code
 from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2
 
-# 创号函数
-async def create_user(_, call, stats):
+# 创号函数（paid_order：已付款的注册订单，付款前已检查过名额，开号跳过名额与注册资格检查）
+async def create_user(_, call, stats, paid_order=None):
     msg = await ask_return(call,
                            text='🤖**注意：您已进入注册状态:\n\n• 请在2min内输入 `[用户名][空格][安全码]`\n• 举个例子🌰：`苏苏 1234`**\n\n• 用户名中不限制中/英文/emoji，🚫**特殊字符**'
                                 '\n• 安全码为敏感操作时附加验证，请填入最熟悉的数字4~6位；退出请点 /cancel', timer=120,
@@ -53,10 +54,13 @@ async def create_user(_, call, stats):
                 return await msg.reply('⚠️ 数据库没有你，请重新 /start录入')
             if current.embyid:
                 return await msg.reply('💦 你已经有账户啦！请勿重复注册。')
-            if not stats and int(current.us or 0) <= 0:
+            if paid_order is None and not stats and int(current.us or 0) <= 0:
                 return await msg.reply('🤖 当前没有可用注册资格，请重新领取注册码后再试。')
 
-            days = _open.open_us if stats else int(current.us)
+            if paid_order is not None:
+                days = paid_register_days(paid_order)
+            else:
+                days = _open.open_us if stats else int(current.us)
             queue = get_register_queue_manager()
             send = await msg.reply(
                 f'🆗 会话结束，收到设置\n\n用户名：**{emby_name}**  安全码：**{emby_pwd2}** \n\n__正在加入注册队列__......')
@@ -68,6 +72,7 @@ async def create_user(_, call, stats):
                     stats=stats,
                     days=days,
                     status_message=send,
+                    paid_order=paid_order.out_trade_no if paid_order is not None else None,
                 )
             )
             if ok:
@@ -131,13 +136,20 @@ async def create(_, call):
 
         if e.embyid:
             return await callAnswer(call, '💦 你已经有账户啦！请勿重复注册。', True)
-        if _open.stat:
+        paid_order = awaiting_register_order(call.from_user.id)
+        if paid_order is not None:
+            stats = True
+        elif _open.stat:
             stats = True
         elif int(e.us or 0) > 0:
             stats = False
         else:
             return await callAnswer(call, f'🤖 自助注册已关闭，等待开启或使用注册码注册。', True)
 
+    if paid_order is not None:
+        if await callAnswer(call, '💳 已付款的注册订单，开始创建账户。', True) is False:
+            return
+        return await create_user(_, call, stats=True, paid_order=paid_order)
     if stats:
         send = await callAnswer(call, f"🪙 开放注册中，免除资质核验。", True)
     else:

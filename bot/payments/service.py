@@ -1,0 +1,511 @@
+"""
+付费订单服务：按商品下单、到账处理、查单确认、用户取消、管理员关单 / 补单 / 重试开通。
+
+到账处理（handle_paid，回调、对账、手动补单共用，借用自 Laiqingde/embyboss 并按商品改造）：
+一个事务里 SELECT ... FOR UPDATE 锁订单行 → 核对金额 → 条件 UPDATE 迁移为 paid（pending 或迟到的 cancelled /
+expired / failed）→ 提交。提交后依次：删除二维码、私聊「已收到付款」、调用开通。三者都只在本次真正迁移为 paid 时
+执行一次（重复回调、并发的回调与对账只会有一方命中），失败只记日志，不回滚 paid（由对账里的补偿重试兜底）。
+
+下单限流（借用）：每人同时最多 1 笔未超时的待支付订单（再点购买会复用它，并删掉旧二维码重发）；60 秒内最多新建
+1 单、每小时最多 5 单。计数直接查 pay_order，重启不清零。同一用户连点由进程内按用户的 asyncio 锁串行化。
+
+时钟：一律 datetime.now()（Bot 进程本地时间），与 emby 表、定时任务一致。
+日志：订单号、trade_no 等外部输入一律经 log_safe 转义；密钥不进日志。
+"""
+import asyncio
+import json
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Awaitable, Callable, Mapping, Optional, Tuple
+
+from bot import LOGGER
+from bot.payments.base import CreateResult, PaymentConfigError, PaymentError, PaymentGateway, log_safe
+from bot.payments.epay_gateway import PAY_TYPES, EpayGateway
+from bot.sql_helper import Session
+from bot.sql_helper import sql_pay, sql_pay_order
+from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, KIND_ANY, KIND_REGISTER, KIND_RENEW,
+                                    LATE_PAYABLE_STATUSES, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED,
+                                    STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING, PayOrder)
+
+SOURCE_NOTIFY = "notify"
+SOURCE_RECONCILE = "reconcile"
+SOURCE_MANUAL = "manual"
+SOURCES = (SOURCE_NOTIFY, SOURCE_RECONCILE, SOURCE_MANUAL)
+
+RESULT_PAID = "paid"                # 本次把订单迁移为 paid
+RESULT_DUPLICATE = "duplicate"      # 订单已是 paid / fulfilled，幂等返回
+RESULT_NOT_FOUND = "not_found"
+RESULT_AMOUNT_MISMATCH = "amount_mismatch"
+RESULT_PID_MISMATCH = "pid_mismatch"
+RESULT_NOT_PAID = "not_paid"        # 查单显示未支付
+RESULT_ERROR = "error"              # 数据库等内部错误，可重试
+OK_RESULTS = (RESULT_PAID, RESULT_DUPLICATE)
+
+# 开通钩子的返回值
+FULFILL_DONE = "fulfilled"
+FULFILL_ALREADY = "already"
+FULFILL_AWAITING_INPUT = "awaiting_input"  # 注册订单：已提醒用户走「创建账户」对话
+FULFILL_MANUAL = "manual"                  # 已转人工
+FULFILL_SKIPPED = "skipped"
+
+MAX_PENDING_PER_USER = 1
+ORDER_MIN_INTERVAL_SECONDS = 60
+MAX_ORDERS_PER_HOUR = 5
+NOTIFY_TIMEOUT_SECONDS = 15
+
+_RAW_EXCLUDED = ("sign", "sign_type", "key")
+
+DISABLED_TEXT = ("🚫 你的账号当前是禁用状态，不能购买。\n"
+                 "可以在「兑换商店」用兑换解封恢复账号，或联系管理员。")
+
+Fulfiller = Callable[[PayOrder], Awaitable[Any]]
+QrRetirer = Callable[[PayOrder, str], Awaitable[Any]]
+UserMessenger = Callable[..., Awaitable[Any]]
+
+
+class OrderRefused(PaymentError):
+    """下单被拒（开关、商品、资格、限购、库存、限流）。消息可直接展示给用户。"""
+
+
+def pay_config():
+    # 延迟读取 bot.pay：便于测试替换配置，也避免导入期依赖 config.json
+    import bot
+    return bot.pay
+
+
+# ---------- 可注入的外部动作（测试替换为假函数） ----------
+
+_fulfiller: Optional[Fulfiller] = None
+_qr_retirer: Optional[QrRetirer] = None
+_user_messenger: Optional[UserMessenger] = None
+
+
+def set_fulfiller(fn: Optional[Fulfiller]) -> Optional[Fulfiller]:
+    global _fulfiller
+    old, _fulfiller = _fulfiller, fn
+    return old
+
+
+def get_fulfiller() -> Optional[Fulfiller]:
+    return _fulfiller
+
+
+def set_qr_retirer(fn: Optional[QrRetirer]) -> Optional[QrRetirer]:
+    global _qr_retirer
+    old, _qr_retirer = _qr_retirer, fn
+    return old
+
+
+async def _default_user_messenger(tg: int, text: str, buttons=None) -> None:
+    from bot import bot as client  # 延迟导入：测试和导入期不创建 Pyrogram Client
+    await client.send_message(tg, text, reply_markup=buttons)
+
+
+_user_messenger = _default_user_messenger
+
+
+def set_user_messenger(fn: Optional[UserMessenger]) -> Optional[UserMessenger]:
+    global _user_messenger
+    old, _user_messenger = _user_messenger, fn
+    return old
+
+
+async def send_user_message(tg: int, text: str, buttons=None, what: str = "") -> bool:
+    """私聊用户一条消息：带超时（FloodWait 会就地等待），失败只记 warning。"""
+    fn = _user_messenger
+    if fn is None:
+        return False
+    try:
+        await asyncio.wait_for(fn(tg, text, buttons), timeout=NOTIFY_TIMEOUT_SECONDS)
+        return True
+    except Exception as e:  # noqa: BLE001
+        LOGGER.warning(f"私聊通知发送失败 tg={tg} {what}: {type(e).__name__}: {log_safe(e, 200)}")
+        return False
+
+
+async def retire_qr(order: PayOrder, reason: str) -> None:
+    """删除 / 置为失效订单的二维码消息。尽力而为：失败只记日志，不影响订单状态。"""
+    fn = _qr_retirer
+    if fn is None or order is None or not order.qr_message_id:
+        return
+    try:
+        await asyncio.wait_for(fn(order, reason), timeout=NOTIFY_TIMEOUT_SECONDS)
+    except Exception as e:  # noqa: BLE001
+        LOGGER.warning(f"清理二维码失败 out_trade_no={log_safe(order.out_trade_no)} reason={reason}: "
+                       f"{type(e).__name__}: {log_safe(e, 200)}")
+
+
+# ---------- 工具 ----------
+
+def sanitize_raw(params: Mapping[str, Any]) -> str:
+    clean = {str(k): v for k, v in params.items() if str(k).lower() not in _RAW_EXCLUDED}
+    return json.dumps(clean, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def build_notify_url(notify_domain: str) -> str:
+    domain = (notify_domain or "").strip()
+    for prefix in ("https://", "http://"):
+        if domain.lower().startswith(prefix):
+            domain = domain[len(prefix):]
+    domain = domain.strip("/")
+    if not domain:
+        raise PaymentConfigError("pay.notify_domain 未配置")
+    return f"https://{domain}/pay/notify"
+
+
+def _to_money(value: Any) -> Optional[Decimal]:
+    if value is None or isinstance(value, (bool, float)):
+        return None
+    try:
+        money = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return money if money.is_finite() else None
+
+
+def resolve_action(kind: str, has_account: bool) -> Optional[str]:
+    """商品类型 + 用户有没有账号 → 开通动作；不匹配返回 None。"""
+    if kind == KIND_REGISTER:
+        return None if has_account else ACTION_REGISTER
+    if kind == KIND_RENEW:
+        return ACTION_RENEW if has_account else None
+    if kind == KIND_ANY:
+        return ACTION_RENEW if has_account else ACTION_REGISTER
+    return None
+
+
+def buy_visible(user) -> bool:
+    """用户面板是否显示「💳 购买」：开关打开、用户存在且不是禁用（lv=c）。"""
+    pay = pay_config()
+    return bool(pay.status and user is not None and getattr(user, "lv", None) != "c")
+
+
+def _get_user(tg: int):
+    from bot.sql_helper.sql_emby import sql_get_emby
+    return sql_get_emby(tg=tg)
+
+
+def _register_slots_left() -> int:
+    from bot import _open
+    return int(_open.all_user) - int(_open.tem or 0)
+
+
+# ---------- 下单 ----------
+
+@dataclass(frozen=True)
+class StartedOrder:
+    order: PayOrder
+    result: CreateResult
+    expire_at: datetime
+    reused: bool = False
+
+
+_order_locks: "OrderedDict[int, asyncio.Lock]" = OrderedDict()
+_MAX_ORDER_LOCKS = 1024
+
+
+def _order_lock(tg: int) -> asyncio.Lock:
+    lock = _order_locks.get(tg)
+    if lock is None:
+        lock = _order_locks[tg] = asyncio.Lock()
+        if len(_order_locks) > _MAX_ORDER_LOCKS:
+            for uid in [u for u, lk in _order_locks.items() if not lk.locked() and u != tg]:
+                if len(_order_locks) <= _MAX_ORDER_LOCKS:
+                    break
+                _order_locks.pop(uid, None)
+    else:
+        _order_locks.move_to_end(tg)
+    return lock
+
+
+def check_buyer(tg: int, product_id: int) -> Tuple[Any, Any, str]:
+    """下单前的资格检查（不改数据）：返回 (用户, 商品, 开通动作)，不满足抛 OrderRefused。"""
+    pay = pay_config()
+    if not pay.status:
+        raise OrderRefused("购买功能未开启。")
+    user = _get_user(tg)
+    if user is None:
+        raise OrderRefused("数据库里没有你，请先 /start。")
+    if user.lv == "c":
+        raise OrderRefused(DISABLED_TEXT)
+    product = sql_pay.get_product(product_id)
+    if product is None or not product.enabled:
+        raise OrderRefused("这个商品已下架。")
+    action = resolve_action(product.kind, bool(user.embyid))
+    if action is None:
+        raise OrderRefused("这个商品只卖给还没有账号的人。" if product.kind == KIND_REGISTER
+                           else "这个商品需要先有账号。")
+    if action == ACTION_REGISTER:
+        if sql_pay_order.get_awaiting_register_orders(tg):
+            raise OrderRefused("你有一笔已付款的注册订单还没开通，请先点「👑 创建账户」完成开号。")
+        if _register_slots_left() <= 0:
+            raise OrderRefused("注册名额已满，暂时不能购买注册。")
+    return user, product, action
+
+
+def _reuse_or_limit(tg: int, pay, now: datetime) -> Optional[StartedOrder]:
+    expire = timedelta(minutes=pay.order_expire_minutes)
+    active = sql_pay_order.get_active_pending_orders(tg, now - expire)
+    if len(active) >= MAX_PENDING_PER_USER:
+        latest = active[0]
+        expire_at = latest.created_at + expire
+        if latest.pay_kind and latest.pay_value:
+            result = CreateResult(trade_no=latest.trade_no or "", kind=latest.pay_kind, value=latest.pay_value)
+            return StartedOrder(order=latest, result=result, expire_at=expire_at, reused=True)
+        minutes = max(1, int((expire_at - now).total_seconds() // 60) + 1)
+        raise OrderRefused(f"你有一笔订单正在创建或待支付，请先完成或取消，或约 {minutes} 分钟后再试。")
+    count, latest_at = sql_pay_order.get_order_stats_since(tg, now - timedelta(hours=1))
+    if latest_at is not None and (now - latest_at).total_seconds() < ORDER_MIN_INTERVAL_SECONDS:
+        wait = ORDER_MIN_INTERVAL_SECONDS - int((now - latest_at).total_seconds())
+        raise OrderRefused(f"下单太频繁，请 {max(wait, 1)} 秒后再试。")
+    if count >= MAX_ORDERS_PER_HOUR:
+        raise OrderRefused(f"一小时内最多下单 {MAX_ORDERS_PER_HOUR} 次，请稍后再试。")
+    return None
+
+
+async def start_order(tg: int, product_id: int, pay_type: str,
+                      gateway: Optional[PaymentGateway] = None) -> StartedOrder:
+    """
+    下单：资格检查 → 限流（已有待支付订单时直接返回它，reused=True）→ 事务内限购 + 预占库存 + 建 pending 单
+    → 调网关 → 保存支付链接。网关失败时订单置为 failed 并退库存，再抛原异常。
+    """
+    pay = pay_config()
+    if pay_type not in PAY_TYPES or pay_type not in pay.pay_types:
+        raise OrderRefused("这个支付方式暂不可用。")
+    _, product, action = await asyncio.to_thread(check_buyer, tg, product_id)
+    if not pay.gateway_ready():
+        raise PaymentConfigError("支付通道未配置完整")
+    notify_url = build_notify_url(pay.notify_domain)
+    gateway = gateway or EpayGateway.from_config(pay)
+
+    async with _order_lock(tg):
+        now = datetime.now()
+        reused = await asyncio.to_thread(_reuse_or_limit, tg, pay, now)
+        if reused is not None:
+            LOGGER.info(f"用户已有待支付订单，复用 out_trade_no={log_safe(reused.order.out_trade_no)} tg={tg}")
+            return reused
+        status, order = await asyncio.to_thread(sql_pay_order.create_order, tg, product.id, action)
+        if status == sql_pay_order.CREATE_SOLD_OUT:
+            raise OrderRefused("这个商品已售罄。")
+        if status == sql_pay_order.CREATE_LIMIT:
+            raise OrderRefused(f"这个商品每人限购 {product.per_user_limit} 次，你已达到上限。")
+        if status == sql_pay_order.CREATE_NOT_FOUND:
+            raise OrderRefused("这个商品已下架。")
+        if order is None:
+            raise PaymentError("创建订单失败")
+        no = order.out_trade_no
+        try:
+            result = await gateway.create_order(out_trade_no=no, pay_type=pay_type, name=order.product_name,
+                                                amount=order.amount, notify_url=notify_url, clientip=pay.clientip)
+        except Exception as e:
+            closed = await asyncio.to_thread(sql_pay_order.close_order, no, STATUS_FAILED)
+            LOGGER.warning(f"网关下单失败，订单置为 failed={closed} out_trade_no={log_safe(no)}: {type(e).__name__}")
+            raise
+        await asyncio.to_thread(sql_pay_order.set_order_payment, no, result.trade_no, pay_type, result.kind,
+                                result.value)
+        LOGGER.info(f"下单成功 out_trade_no={log_safe(no)} tg={tg} product={product.id} action={action} "
+                    f"amount={order.amount}")
+        latest = await asyncio.to_thread(sql_pay_order.get_order, no)
+        return StartedOrder(order=latest or order, result=result,
+                            expire_at=order.created_at + timedelta(minutes=pay.order_expire_minutes))
+
+
+# ---------- 到账 ----------
+
+def _mark_paid_tx(out_trade_no: str, trade_no: Optional[str], money: Optional[Decimal], pay_type: Optional[str],
+                  notify_raw: Optional[str], source: str, operator_tg: Optional[int]
+                  ) -> Tuple[str, Optional[PayOrder], Optional[str]]:
+    with Session() as session:
+        try:
+            order = sql_pay_order.get_order_for_update(session, out_trade_no)
+            if order is None:
+                session.rollback()
+                return RESULT_NOT_FOUND, None, None
+            if money is not None and money != order.amount:
+                session.rollback()
+                LOGGER.warning(f"到账金额不符 out_trade_no={log_safe(out_trade_no)} source={source} "
+                               f"money={money} amount={order.amount}")
+                return RESULT_AMOUNT_MISMATCH, None, None
+            if order.status in (STATUS_PAID, STATUS_FULFILLED):
+                session.rollback()
+                return RESULT_DUPLICATE, None, None
+            if order.trade_no and trade_no and str(trade_no) != str(order.trade_no):
+                LOGGER.warning(f"到账 trade_no 与下单时不一致（不阻断）out_trade_no={log_safe(out_trade_no)} "
+                               f"saved={log_safe(order.trade_no)} got={log_safe(trade_no)}")
+            late = order.status in LATE_PAYABLE_STATUSES
+            ok, manual = sql_pay_order.mark_paid_in_session(session, order, trade_no, pay_type, notify_raw,
+                                                            source, operator_tg)
+            if not ok:
+                session.rollback()
+                LOGGER.error(f"订单状态迁移失败 out_trade_no={log_safe(out_trade_no)} status={order.status}")
+                return RESULT_ERROR, None, None
+            session.commit()
+            session.refresh(order)
+            session.expunge(order)
+            if late:
+                LOGGER.warning(f"已关闭订单收到付款，照常处理 out_trade_no={log_safe(out_trade_no)} "
+                               f"source={source} manual={manual}")
+            return RESULT_PAID, order, manual
+        except Exception as e:
+            session.rollback()
+            LOGGER.error(f"到账处理异常 out_trade_no={log_safe(out_trade_no)} source={source}: "
+                         f"{type(e).__name__}: {log_safe(e, 200)}")
+            return RESULT_ERROR, None, None
+
+
+def paid_notice_text(order: PayOrder, manual: Optional[str]) -> str:
+    text = (f"💰 已收到付款\n订单号：`{order.out_trade_no}`\n商品：{order.product_name}\n"
+            f"金额：{order.amount} 元\n")
+    if manual:
+        reason = sql_pay_order.MANUAL_REASONS.get(manual, manual)
+        return text + f"\n⚠️ 这笔订单需要管理员人工处理（{reason}），请联系管理员并提供订单号。"
+    return text + "正在为你开通，结果会另行通知。"
+
+
+async def run_fulfiller(order: PayOrder, source: str) -> Any:
+    fn = _fulfiller
+    if fn is None:
+        LOGGER.info(f"订单已付款，开通钩子未安装 out_trade_no={log_safe(order.out_trade_no)} source={source}")
+        return None
+    try:
+        return await fn(order)
+    except Exception as e:  # noqa: BLE001  开通失败不回滚 paid
+        LOGGER.error(f"开通失败，订单保持 paid 待补偿 out_trade_no={log_safe(order.out_trade_no)} "
+                     f"action={order.action}: {type(e).__name__}: {log_safe(e, 200)}")
+        return None
+
+
+async def handle_paid(out_trade_no: str, trade_no: Optional[str], money: Any, pay_type: Optional[str],
+                      notify_raw: Any, source: str, operator_tg: Optional[int] = None) -> str:
+    """到账处理（回调、对账、手动补单共用）。返回 RESULT_*。手动补单传 money=None 表示按订单金额。"""
+    if source not in SOURCES:
+        raise ValueError(f"未知来源: {source!r}")
+    if not out_trade_no:
+        return RESULT_NOT_FOUND
+    amount = None
+    if money is not None or source != SOURCE_MANUAL:
+        amount = _to_money(money)
+        if amount is None:
+            LOGGER.warning(f"到账金额不合法 out_trade_no={log_safe(out_trade_no)} source={source}")
+            return RESULT_AMOUNT_MISMATCH
+    raw = sanitize_raw(notify_raw) if isinstance(notify_raw, Mapping) else notify_raw
+    result, order, manual = await asyncio.to_thread(_mark_paid_tx, out_trade_no, trade_no, amount, pay_type, raw,
+                                                    source, operator_tg)
+    LOGGER.info(f"到账处理 out_trade_no={log_safe(out_trade_no)} source={source} result={result}")
+    if result == RESULT_PAID and order is not None:
+        await retire_qr(order, "paid")
+        await send_user_message(order.tg, paid_notice_text(order, manual), what=f"到账 {log_safe(out_trade_no)}")
+        if not manual:
+            await run_fulfiller(order, source)
+    return result
+
+
+async def confirm_by_query(out_trade_no: str, gateway: Optional[PaymentGateway] = None) -> str:
+    """主动查单：已支付、pid 与配置一致、金额与订单一致才走 handle_paid(reconcile)。查单异常向上抛。"""
+    pay = pay_config()
+    order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if order is None:
+        return RESULT_NOT_FOUND
+    gateway = gateway or EpayGateway.from_config(pay)
+    q = await gateway.query_order(out_trade_no)
+    if not q.paid:
+        return RESULT_NOT_PAID
+    returned_pid = q.raw.get("pid")
+    if returned_pid is None or str(returned_pid) != str(pay.pid):
+        LOGGER.warning(f"查单返回 pid 与配置不符，不改订单 out_trade_no={log_safe(out_trade_no)} pid={returned_pid!r}")
+        return RESULT_PID_MISMATCH
+    if q.money is None or q.money != order.amount:
+        LOGGER.warning(f"查单金额与订单不符，不改订单 out_trade_no={log_safe(out_trade_no)} "
+                       f"money={q.money} amount={order.amount}")
+        return RESULT_AMOUNT_MISMATCH
+    return await handle_paid(out_trade_no, q.trade_no, q.money, q.pay_type, q.raw, SOURCE_RECONCILE)
+
+
+# ---------- 取消 / 关单 ----------
+
+CANCEL_OK = "cancelled"
+CANCEL_PAID = "paid"
+CANCEL_NOT_FOUND = "not_found"
+CANCEL_NOT_PENDING = "not_pending"
+
+
+async def close_pending(out_trade_no: str, to_status: str, operator_tg: Optional[int] = None,
+                        gateway: Optional[PaymentGateway] = None,
+                        tg: Optional[int] = None) -> Tuple[str, Optional[PayOrder]]:
+    """
+    关闭待支付订单（用户取消 / 管理员关单 → cancelled；超时 → expired）。
+    先查一次单：已付款就走到账流程并返回 CANCEL_PAID；查单失败照样关单（关单后 24 小时内对账仍会查这笔，
+    之后才付的钱照常开通，不会丢）。关单成功后删除二维码。
+    """
+    order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if order is None or (tg is not None and order.tg != tg):
+        return CANCEL_NOT_FOUND, None
+    if order.status in (STATUS_PAID, STATUS_FULFILLED):
+        return CANCEL_PAID, order
+    if order.status != STATUS_PENDING:
+        return CANCEL_NOT_PENDING, order
+    try:
+        result = await confirm_by_query(out_trade_no, gateway=gateway)
+    except Exception as e:  # noqa: BLE001
+        result = RESULT_ERROR
+        LOGGER.info(f"关单前查单失败，照常关单 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
+    if result in OK_RESULTS:
+        return CANCEL_PAID, await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if await asyncio.to_thread(sql_pay_order.close_order, out_trade_no, to_status, operator_tg):
+        LOGGER.info(f"订单关闭 out_trade_no={log_safe(out_trade_no)} -> {to_status} operator={operator_tg}")
+        latest = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+        await retire_qr(latest or order, to_status)
+        return CANCEL_OK, latest or order
+    latest = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if latest is not None and latest.status in (STATUS_PAID, STATUS_FULFILLED):
+        return CANCEL_PAID, latest
+    return CANCEL_NOT_PENDING, latest or order
+
+
+async def cancel_order(tg: int, out_trade_no: str,
+                       gateway: Optional[PaymentGateway] = None) -> Tuple[str, Optional[PayOrder]]:
+    """用户取消自己的待支付订单。"""
+    return await close_pending(out_trade_no, STATUS_CANCELLED, gateway=gateway, tg=tg)
+
+
+async def admin_close_order(out_trade_no: str, operator_tg: int,
+                            gateway: Optional[PaymentGateway] = None) -> Tuple[str, Optional[PayOrder]]:
+    return await close_pending(out_trade_no, STATUS_CANCELLED, operator_tg=operator_tg, gateway=gateway)
+
+
+def cancel_result_text(result: str, order: Optional[PayOrder]) -> str:
+    no = order.out_trade_no if order is not None else ""
+    return {
+        CANCEL_OK: f"✅ 订单已取消，二维码已失效。\n订单号：`{no}`\n如果已经付了款，会照常为你开通。",
+        CANCEL_PAID: f"💰 这笔订单已付款，不能取消，正在为你处理。\n订单号：`{no}`",
+        CANCEL_NOT_FOUND: "⚠️ 没有找到这笔订单。",
+        CANCEL_NOT_PENDING: f"ℹ️ 这笔订单已不是待支付状态，无需取消。\n订单号：`{no}`",
+    }.get(result, "⚠️ 取消失败，请稍后再试。")
+
+
+# ---------- 管理员 ----------
+
+MANUAL_PAY_ALLOWED = (STATUS_PENDING, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED)
+
+
+async def manual_mark_paid(out_trade_no: str, operator_tg: int) -> str:
+    """owner 手动补单：确认网关已收款但系统没到账时使用。按订单金额转 paid 并开通，记录操作人。"""
+    order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if order is None:
+        return RESULT_NOT_FOUND
+    if order.status not in MANUAL_PAY_ALLOWED:
+        return RESULT_DUPLICATE
+    LOGGER.warning(f"手动补单 out_trade_no={log_safe(out_trade_no)} operator={operator_tg}")
+    return await handle_paid(out_trade_no, None, None, None, {"manual_by": operator_tg}, SOURCE_MANUAL,
+                             operator_tg=operator_tg)
+
+
+async def retry_fulfill(out_trade_no: str) -> Tuple[str, Any]:
+    """管理员「重试开通」：清除转人工标记和重试次数后立即开通一次。返回 (reset 结果, 开通结果)。"""
+    reset = await asyncio.to_thread(sql_pay_order.reset_for_retry, out_trade_no)
+    if reset != "ok":
+        return reset, None
+    order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    return reset, await run_fulfiller(order, SOURCE_MANUAL)

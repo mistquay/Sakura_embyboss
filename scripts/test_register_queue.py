@@ -255,6 +255,62 @@ class RegisterQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.manager.is_user_busy(user_id))
         self.assertTrue(any("账户状态已变化" in item[1] for item in message.history))
 
+    def _paid_user(self, user_id):
+        self.users[user_id] = types.SimpleNamespace(
+            tg=user_id, embyid=None, us=0, lv="d", name=None, pwd=None, pwd2=None, cr=None, ex=None,
+        )
+
+    async def test_paid_job_skips_slot_and_qualification_checks(self):
+        user_id = 3003
+        self._paid_user(user_id)
+        rq._open.all_user = 1
+        rq._open.tem = 1  # 名额已满：付费订单付款前已检查过名额，付款后开号不再检查
+        completed = []
+
+        def fake_complete(job, emby_id, pwd, ex):
+            completed.append((job.paid_order, emby_id))
+            user = self.users[job.user_id]
+            user.embyid, user.name, user.pwd, user.pwd2, user.lv, user.ex = emby_id, job.username, pwd, job.pwd2, "b", ex
+            return True, ex
+
+        message = FakeMessage()
+        with patch.object(rq.RegisterQueueManager, "_complete_paid_register", staticmethod(fake_complete)):
+            await self.manager.ensure_started()
+            ok, reason, _ = await self.manager.enqueue(
+                rq.RegisterJob(user_id, "paid-user", "2468", True, 30, message, paid_order="ORDER-1")
+            )
+            self.assertTrue(ok)
+            self.assertEqual(reason, "queued")
+            self.assertEqual(self.manager._reserved_slots, 0)
+            await asyncio.wait_for(self.manager._queue.join(), timeout=2)
+
+        self.assertEqual(completed, [("ORDER-1", "emby-paid-user")])
+        self.assertEqual(self.users[user_id].embyid, "emby-paid-user")
+        self.assertEqual(self.users[user_id].us, 0)
+        self.assertEqual(self.manager._reserved_slots, 0)
+        self.assertTrue(any("创建用户成功" in item[1] for item in message.history))
+
+    async def test_paid_job_rolls_back_when_order_cannot_complete(self):
+        user_id = 3004
+        self._paid_user(user_id)
+        message = FakeMessage()
+        with patch.object(rq.RegisterQueueManager, "_complete_paid_register",
+                          staticmethod(lambda job, emby_id, pwd, ex: (False, ex))):
+            await self.manager.ensure_started()
+            # 普通任务占着一个名额时，付费任务结束不能把它释放掉
+            self.manager._reserved_slots = 1
+            ok, _, _ = await self.manager.enqueue(
+                rq.RegisterJob(user_id, "paid-fail", "2468", True, 30, message, paid_order="ORDER-2")
+            )
+            self.assertTrue(ok)
+            await asyncio.wait_for(self.manager._queue.join(), timeout=2)
+
+        self.assertEqual(self.deleted_emby_ids, ["emby-paid-fail"])
+        self.assertIsNone(self.users[user_id].embyid)
+        self.assertEqual(self.manager._reserved_slots, 1)
+        self.assertEqual(rq._open.tem, 0)
+        self.assertTrue(any("初始化失败" in item[1] for item in message.history))
+
 
 @unittest.skipUnless(REAL_MODE, "Set REGISTER_QUEUE_REAL=1 to run the real Emby registration integration test.")
 class RegisterQueueIntegrationTests(unittest.IsolatedAsyncioTestCase):
