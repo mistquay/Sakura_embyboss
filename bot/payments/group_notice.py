@@ -1,29 +1,33 @@
 """
 付费开通后的群提示。和原来兑换码 / 白名单的群提示发到同一个群（config.group 的第一个，与 sendMessage(send=True) 一致，
-不发频道），写法照搬原有提示，只把「使用了 xxx 码」换成「购买」：
+不发频道），文案和原来兑换码时一模一样，群里看不出是付费开通的：
 
-- 注册：原来是兑换注册码时发「· 🎟️ 注册码使用 - 某某 [tg] 使用了 码」；付费注册在账号建好（订单完成）时发
-  「· 🎟️ 购买注册 - 某某 [tg] 已开通账户」。
-- 续期：原来是「· 🎟️ 续期码使用 - 某某 [tg] 使用了 码 / · 📅 实时到期 - 时间」；付费续期发
-  「· 🎟️ 购买续期 - 某某 [tg] 续期 N 天 / · 📅 实时到期 - 时间」。
+- 注册：照搬兑换注册码（exchange.py）的「· 🎟️ 注册码使用 - 某某 [tg] 使用了 码」。
+- 续期：照搬兑换续期码的「· 🎟️ 续期码使用 - 某某 [tg] 使用了 码 / · 📅 实时到期 - 时间」。
 - 白名单：照搬「兑换商店」兑换白名单时转发到群里的那条：随机白名单语录 +「🎉 恭喜 某某 今日晋升，<logo>白名单」。
-- 体验服：原来是「· 🧪 体验服码使用 - 某某 使用了 码」；付费发「· 🧪 购买体验服 - 某某 获得 X 开号资格 N 天」或
-  「… X 体验号续期 N 天」。
+- 体验服：照搬体验服码（xserver_code.py）的「· 🧪 体验服码使用 - 某某 使用了 码」。
+
+「码」按原来生成码的格式现拼一串（{logo}-{天数}-Register_ / Renew_ + 10 位随机；体验服 {logo}-{体验服编号}-XREG_ /
+-XRNV_ + 10 位随机），再和原来一样把最后 7 位换成 ░。这串码只用来显示：不入库、不能兑换。
+永久商品没有对应的真实码，天数段写 PERMANENT_CODE_DAYS。
 
 提示里不出现金额、订单号、支付方式、商品名。只在订单真正完成（paid -> fulfilled 命中）的那一次发，重复回调、对账重试
 不会重复发。发送失败（群没配置、Bot 被禁言等）只记日志，不影响开通（见 service.send_group_message）。
 """
 import asyncio
 import random
+import string
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
 from bot import LOGGER
-from bot.func_helper.renew_rule import PERMANENT_EX
 from bot.payments import service
 
 NAME_TIMEOUT_SECONDS = 5
 NAME_MAX_LEN = 32
+PERMANENT_CODE_DAYS = 3650  # 永久商品拼码时的天数段（真实码没有永久的）
+CODE_RAND_LEN = 10  # 与 utils.cr_link_one / rn_link_one、体验服 _emit_codes 的 pwd_create(10) 一致
+CODE_MASK_LEN = 7  # 与 exchange.py / xserver_code.py 的 code[:-7] + "░" * 7 一致
 
 NameResolver = Callable[[int], Awaitable[Any]]
 
@@ -78,22 +82,47 @@ def _logo() -> str:
 
 
 def _ex_text(ex: Optional[datetime]) -> str:
-    if ex is None:
-        return "-"
-    if ex >= PERMANENT_EX:
-        return "永久"
-    return ex.strftime("%Y-%m-%d %H:%M:%S")
+    """与兑换续期码时一样直接用 datetime 的 str()。"""
+    return "-" if ex is None else str(ex)
 
 
-# ---------- 文案 ----------
+def _rand(length: int = CODE_RAND_LEN) -> str:
+    chars = string.ascii_letters + string.digits
+    return "".join(random.choice(chars) for _ in range(length))
 
-def register_text(link: str, tg: int) -> str:
-    return f"· 🎟️ 购买注册 - {link} [{tg}] 已开通账户"
+
+def mask_code(code: str) -> str:
+    """与 exchange.py / xserver_code.py 一致：最后 7 位换成 ░。"""
+    return code[:-CODE_MASK_LEN] + "░" * CODE_MASK_LEN
 
 
-def renew_text(link: str, tg: int, days: Optional[int], ex: Optional[datetime]) -> str:
-    what = "续期为永久" if days is None else f"续期 {days} 天"
-    return f"· 🎟️ 购买续期 - {link} [{tg}] {what}\n· 📅 实时到期 - {_ex_text(ex)}"
+def _code_days(days: Optional[int]) -> int:
+    return PERMANENT_CODE_DAYS if days is None else int(days)
+
+
+def register_code(logo: str, days: Optional[int]) -> str:
+    """打码后的注册码，格式同 utils.cr_link_one：{logo}-{天数}-Register_{10 位随机}。"""
+    return mask_code(f"{logo}-{_code_days(days)}-Register_{_rand()}")
+
+
+def renew_code(logo: str, days: Optional[int]) -> str:
+    """打码后的续期码，格式同 utils.rn_link_one：{logo}-{天数}-Renew_{10 位随机}。"""
+    return mask_code(f"{logo}-{_code_days(days)}-Renew_{_rand()}")
+
+
+def xs_code(logo: str, server_id: str, renew: bool) -> str:
+    """打码后的体验服码，格式同 xserver_admin._emit_codes：{logo}-{体验服编号}-XREG_ / -XRNV_{10 位随机}。"""
+    return mask_code(f"{logo}-{server_id}{'-XRNV_' if renew else '-XREG_'}{_rand()}")
+
+
+# ---------- 文案（与原兑换码的群提示逐字一致） ----------
+
+def register_text(link: str, tg: int, code: str) -> str:
+    return f"· 🎟️ 注册码使用 - {link} [{tg}] 使用了 {code}"
+
+
+def renew_text(link: str, tg: int, code: str, ex: Optional[datetime]) -> str:
+    return f"· 🎟️ 续期码使用 - {link} [{tg}] 使用了 {code}\n· 📅 实时到期 - {_ex_text(ex)}"
 
 
 def whitelist_text(link: str, wh_msg: str = "", logo: str = "") -> str:
@@ -101,10 +130,8 @@ def whitelist_text(link: str, wh_msg: str = "", logo: str = "") -> str:
     return f"{head}🎉 恭喜 {link} 今日晋升，{logo}白名单"
 
 
-def xs_text(link: str, server_name: str, effect: str, days: Optional[int]) -> str:
-    if effect == "renewed":
-        return f"· 🧪 购买体验服 - {link} {server_name} 体验号续期 {days} 天"
-    return f"· 🧪 购买体验服 - {link} 获得 {server_name} 开号资格 {days} 天"
+def xs_text(link: str, code: str) -> str:
+    return f"· 🧪 体验服码使用 - {link} 使用了 {code}"
 
 
 # ---------- 发送（一律不抛异常） ----------
@@ -118,17 +145,18 @@ async def _send(build: Callable[[str], str], tg: int, what: str) -> bool:
     return await service.send_group_message(text, what=f"{what} tg={tg}")
 
 
-async def announce_register(tg: int) -> bool:
-    return await _send(lambda link: register_text(link, tg), tg, "付费注册")
+async def announce_register(tg: int, days: Optional[int]) -> bool:
+    return await _send(lambda link: register_text(link, tg, register_code(_logo(), days)), tg, "付费注册")
 
 
 async def announce_renew(tg: int, days: Optional[int], ex: Optional[datetime]) -> bool:
-    return await _send(lambda link: renew_text(link, tg, days, ex), tg, "付费续期")
+    return await _send(lambda link: renew_text(link, tg, renew_code(_logo(), days), ex), tg, "付费续期")
 
 
 async def announce_whitelist(tg: int) -> bool:
     return await _send(lambda link: whitelist_text(link, _wh_msg(), _logo()), tg, "付费白名单")
 
 
-async def announce_xs(tg: int, server_name: str, effect: str, days: Optional[int]) -> bool:
-    return await _send(lambda link: xs_text(link, server_name, effect, days), tg, "付费体验服")
+async def announce_xs(tg: int, server_id: str, renew: bool) -> bool:
+    """renew 按订单开通动作（体验服续期）定：原来续期码在没号时转成资格，群里也照样显示 XRNV 码。"""
+    return await _send(lambda link: xs_text(link, xs_code(_logo(), server_id, renew)), tg, "付费体验服")

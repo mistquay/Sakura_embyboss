@@ -322,6 +322,6 @@ async def announce_paid_register(out_trade_no: str, tg: int) -> None:
         if order is not None and order.product_kind == KIND_WHITELIST:
             await group_notice.announce_whitelist(tg)
         else:
-            await group_notice.announce_register(tg)
+            await group_notice.announce_register(tg, order.days if order is not None else None)
     except Exception as e:  # noqa: BLE001  群提示失败不影响开号
         LOGGER.warning(f"付费注册群提示失败 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")

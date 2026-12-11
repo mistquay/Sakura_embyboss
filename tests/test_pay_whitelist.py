@@ -3,10 +3,13 @@
 
 白名单：等同管理员给白名单（只改 lv='a'，不动到期时间）；有号直接升、没号走付费开号后即白名单（到期写 2099）；
 已是白名单下单前拦住；付款后账号变化转人工；向导里按钮选类型、不用选时长。
-群提示：注册 / 续期 / 白名单 / 体验服各发一条，不带金额、订单号、支付方式；只在订单完成那一次发；发送失败不影响开通。
+群提示：注册 / 续期 / 白名单 / 体验服各发一条，文案与原来兑换码时逐字一致（码按原格式现拼后打码，不入库），
+不带"购买"、金额、订单号、支付方式；只在订单完成那一次发；发送失败不影响开通。
 """
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,6 +36,19 @@ def assert_no_pay_info(texts, order):
     for t in texts:
         assert order.out_trade_no not in t and str(order.amount) not in t and "元" not in t
         assert "支付宝" not in t and "alipay" not in t and "订单" not in t
+        assert "购买" not in t and "付费" not in t
+        assert order.product_kind == WL or order.product_name not in t  # 白名单提示本来就有"白名单"三个字
+
+
+MASK = "░" * 7
+
+
+@pytest.fixture
+def logo(monkeypatch):
+    """群提示里的码前缀用 ranks.logo；测试里给一个固定值，确保前缀断言不是空串。"""
+    import bot
+    monkeypatch.setattr(bot, "ranks", SimpleNamespace(logo="SAKURA"), raising=False)
+    return "SAKURA"
 
 
 # ---------- 商品类型与校验 ----------
@@ -150,16 +166,18 @@ def test_default_group_messenger_without_group_only_logs(monkeypatch):
         service.set_group_messenger(old)
 
 
-def test_name_lookup_failure_falls_back_to_tg_id(group_messages):
+def test_name_lookup_failure_falls_back_to_tg_id(group_messages, logo):
     async def boom(tg):
         raise RuntimeError("PEER_ID_INVALID")
 
     old = group_notice.set_name_resolver(boom)
     try:
-        assert run(group_notice.announce_register(613)) is True
+        assert run(group_notice.announce_register(613, 30)) is True
     finally:
         group_notice.set_name_resolver(old)
-    assert group_messages == ["· 🎟️ 购买注册 - [613](tg://user?id=613) [613] 已开通账户"]
+    assert len(group_messages) == 1
+    assert re.fullmatch(rf"· 🎟️ 注册码使用 - \[613\]\(tg://user\?id=613\) \[613\] 使用了 "
+                        rf"SAKURA-30-Register_[A-Za-z0-9]{{3}}{MASK}", group_messages[0])
 
 
 @pytest.mark.parametrize("change, reason", [
@@ -221,9 +239,25 @@ def test_register_queue_announces_paid_register():
     assert "if job.paid_order:" in tail and "announce_paid_register(job.paid_order, job.user_id)" in tail
 
 
-# ---------- 注册 / 续期的群提示 ----------
+# ---------- 注册 / 续期的群提示（与原兑换注册码 / 续期码逐字一致） ----------
 
-def test_paid_register_notice_text(db, pay, gateway, fulfiller, group_messages):
+def test_masked_codes_match_original_code_format(logo):
+    """与 utils.cr_link_one / rn_link_one、xserver_admin._emit_codes 生成的码同格式，按 exchange.py 的方式打码。"""
+    reg = group_notice.register_code(logo, 30)
+    assert re.fullmatch(rf"SAKURA-30-Register_[A-Za-z0-9]{{3}}{MASK}", reg)
+    # 长度与真实码打码后一致：前缀 + 10 位随机，最后 7 位换成 ░
+    assert len(reg) == len("SAKURA-30-Register_") + 10
+    assert re.fullmatch(rf"SAKURA-90-Renew_[A-Za-z0-9]{{3}}{MASK}", group_notice.renew_code(logo, 90))
+    assert re.fullmatch(rf"SAKURA-{group_notice.PERMANENT_CODE_DAYS}-Renew_[A-Za-z0-9]{{3}}{MASK}",
+                        group_notice.renew_code(logo, None))
+    assert re.fullmatch(rf"SAKURA-hk-XREG_[A-Za-z0-9]{{3}}{MASK}", group_notice.xs_code(logo, "hk", False))
+    assert re.fullmatch(rf"SAKURA-hk-XRNV_[A-Za-z0-9]{{3}}{MASK}", group_notice.xs_code(logo, "hk", True))
+    # 原来的打码就是 code[:-7] + "░" * 7
+    real = "SAKURA-30-Register_aB3dE5gH7j"
+    assert group_notice.mask_code(real) == real[:-7] + "░" * 7 == "SAKURA-30-Register_aB3" + MASK
+
+
+def test_paid_register_notice_text(db, pay, gateway, fulfiller, group_messages, logo):
     add_user(640)
     o = run(service.start_order(640, add_product(kind="register", days=30).id, "alipay", gateway=gateway)).order
     pay_order(o)
@@ -232,26 +266,59 @@ def test_paid_register_notice_text(db, pay, gateway, fulfiller, group_messages):
                                           datetime.now() + timedelta(days=30))[0]
     assert get_user(640).lv == "b"
     run(fulfill.announce_paid_register(o.out_trade_no, 640))
-    assert group_messages == ["· 🎟️ 购买注册 - [用户640](tg://user?id=640) [640] 已开通账户"]
+    assert len(group_messages) == 1
+    assert re.fullmatch(rf"· 🎟️ 注册码使用 - \[用户640\]\(tg://user\?id=640\) \[640\] 使用了 "
+                        rf"SAKURA-30-Register_[A-Za-z0-9]{{3}}{MASK}", group_messages[0])
+    assert_no_pay_info(group_messages, o)
 
 
-def test_paid_renew_notice_text(db, pay, gateway, fulfiller, group_messages):
+def test_paid_register_any_kind_without_account_uses_register_notice(db, pay, gateway, fulfiller, group_messages,
+                                                                     logo):
+    add_user(644)
+    o = run(service.start_order(644, add_product(kind="any", days=90).id, "alipay", gateway=gateway)).order
+    assert o.action == sql_pay.ACTION_REGISTER
+    pay_order(o)
+    assert fulfill.complete_paid_register(o.out_trade_no, 644, "e644", "n644", "p", "1",
+                                          datetime.now() + timedelta(days=90))[0]
+    run(fulfill.announce_paid_register(o.out_trade_no, 644))
+    assert len(group_messages) == 1
+    assert re.fullmatch(rf"· 🎟️ 注册码使用 - \[用户644\]\(tg://user\?id=644\) \[644\] 使用了 "
+                        rf"SAKURA-90-Register_[A-Za-z0-9]{{3}}{MASK}", group_messages[0])
+
+
+def test_paid_renew_notice_text(db, pay, gateway, fulfiller, group_messages, logo):
     ex = datetime.now() + timedelta(days=3)
     add_user(641, embyid="e641", lv="b", ex=ex)
     o = run(service.start_order(641, add_product(kind="renew", days=30).id, "alipay", gateway=gateway)).order
     pay_order(o)
     pay_order(o)  # 重复回调
     new_ex = get_user(641).ex
-    assert group_messages == [f"· 🎟️ 购买续期 - [用户641](tg://user?id=641) [641] 续期 30 天\n"
-                              f"· 📅 实时到期 - {new_ex.strftime('%Y-%m-%d %H:%M:%S')}"]
+    assert len(group_messages) == 1
+    # 与 exchange.py 一样：到期时间直接用 datetime 的 str()
+    assert re.fullmatch(rf"· 🎟️ 续期码使用 - \[用户641\]\(tg://user\?id=641\) \[641\] 使用了 "
+                        rf"SAKURA-30-Renew_[A-Za-z0-9]{{3}}{MASK}\n"
+                        rf"· 📅 实时到期 - {re.escape(str(new_ex)[:19])}(\.\d+)?", group_messages[0])
     assert_no_pay_info(group_messages, o)
 
 
-def test_paid_renew_permanent_notice(db, pay, gateway, fulfiller, group_messages):
+def test_paid_renew_any_kind_with_account_uses_renew_notice(db, pay, gateway, fulfiller, group_messages, logo):
+    add_user(645, embyid="e645", lv="b", ex=datetime.now() + timedelta(days=3))
+    o = run(service.start_order(645, add_product(kind="any", days=7).id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    assert len(group_messages) == 1
+    assert re.match(rf"· 🎟️ 续期码使用 - \[用户645\]\(tg://user\?id=645\) \[645\] 使用了 "
+                    rf"SAKURA-7-Renew_[A-Za-z0-9]{{3}}{MASK}\n· 📅 实时到期 - ", group_messages[0])
+
+
+def test_paid_renew_permanent_notice(db, pay, gateway, fulfiller, group_messages, logo):
     add_user(642, embyid="e642", lv="b", ex=datetime.now())
     o = run(service.start_order(642, add_product(kind="renew", days=None).id, "alipay", gateway=gateway)).order
     pay_order(o)
-    assert "续期为永久" in group_messages[0] and "实时到期 - 永久" in group_messages[0]
+    assert len(group_messages) == 1
+    assert re.fullmatch(rf"· 🎟️ 续期码使用 - \[用户642\]\(tg://user\?id=642\) \[642\] 使用了 "
+                        rf"SAKURA-{group_notice.PERMANENT_CODE_DAYS}-Renew_[A-Za-z0-9]{{3}}{MASK}\n"
+                        rf"· 📅 实时到期 - 2099-12-31 23:59:59", group_messages[0])
+    assert "永久" not in group_messages[0]
 
 
 def test_awaiting_register_reminders_do_not_announce(db, pay, gateway, fulfiller, group_messages):
@@ -265,27 +332,63 @@ def test_awaiting_register_reminders_do_not_announce(db, pay, gateway, fulfiller
     assert group_messages == []
 
 
-# ---------- 体验服 ----------
-
-def test_xs_notice_texts():
+def test_notice_texts_match_original_exchange_lines():
+    """逐字对照原兑换码的群提示（exchange.py / xserver_code.py），不出现"购买"。"""
     link = "[a](tg://user?id=1)"
-    assert group_notice.xs_text(link, "香港", "granted", 30) == "· 🧪 购买体验服 - [a](tg://user?id=1) 获得 香港 开号资格 30 天"
-    assert group_notice.xs_text(link, "香港", "renewed", 7) == "· 🧪 购买体验服 - [a](tg://user?id=1) 香港 体验号续期 7 天"
+    code = "SAKURA-30-Register_aB3" + MASK
+    assert group_notice.register_text(link, 1, code) == f"· 🎟️ 注册码使用 - {link} [1] 使用了 {code}"
+    ex = datetime(2027, 1, 10, 12, 0, 0)
+    assert group_notice.renew_text(link, 1, code, ex) == \
+        f"· 🎟️ 续期码使用 - {link} [1] 使用了 {code}\n· 📅 实时到期 - 2027-01-10 12:00:00"
+    assert group_notice.xs_text(link, code) == f"· 🧪 体验服码使用 - {link} 使用了 {code}"
+    for t in (group_notice.register_text(link, 1, code), group_notice.renew_text(link, 1, code, ex),
+              group_notice.xs_text(link, code), group_notice.whitelist_text(link, "x", "L")):
+        assert "购买" not in t and "付费" not in t
+    src = (ROOT / "bot" / "modules" / "commands" / "exchange.py").read_text(encoding="utf-8")
+    assert "· 🎟️ 注册码使用 - " in src and "· 🎟️ 续期码使用 - " in src and "· 📅 实时到期 - {ex_new}" in src
+    xs_src = (ROOT / "bot" / "modules" / "commands" / "xserver_code.py").read_text(encoding="utf-8")
+    assert "· 🧪 体验服码使用 - " in xs_src and "使用了 {masked}" in xs_src
 
 
-def test_xs_purchase_announces_once(db, pay, gateway, fulfiller, group_messages, monkeypatch):
+# ---------- 体验服（与原体验服码逐字一致） ----------
+
+def _xs_setup(monkeypatch):
     import bot
     from bot.schemas.schemas import Xserver
     from bot.sql_helper import sql_xserver
     xc = Xserver(id="hk", name="香港", url="http://t:8096", api="K", all_user=5, all_user_open=5)
     monkeypatch.setattr(bot, "config", type("C", (), {"xservers": [xc]})())
     sql_xserver.xquota_ensure("hk", 5, 5)
+
+
+def test_xs_purchase_announces_once(db, pay, gateway, fulfiller, group_messages, monkeypatch, logo):
+    _xs_setup(monkeypatch)
     add_user(650)
     p = sql_pay.create_product("香港月卡", "xs_register", 30, Decimal("3"), enabled=True, server_id="hk")
     o = run(service.start_order(650, p.id, "alipay", gateway=gateway)).order
     pay_order(o)
     pay_order(o)
-    assert group_messages == ["· 🧪 购买体验服 - [用户650](tg://user?id=650) 获得 香港 开号资格 30 天"]
+    assert len(group_messages) == 1
+    assert re.fullmatch(rf"· 🧪 体验服码使用 - \[用户650\]\(tg://user\?id=650\) 使用了 "
+                        rf"SAKURA-hk-XREG_[A-Za-z0-9]{{3}}{MASK}", group_messages[0])
+    assert_no_pay_info(group_messages, o)
+
+
+def test_xs_renew_purchase_uses_renew_code(db, pay, gateway, fulfiller, group_messages, monkeypatch, logo):
+    from bot.sql_helper import sql_xserver
+    _xs_setup(monkeypatch)
+    add_user(651, embyid="e651", lv="b", ex=datetime.now() + timedelta(days=30))
+    assert sql_xserver.xacc_grant("hk", 651, 1)
+    assert sql_xserver.xacc_update("hk", 651, embyid="x651", name="hk_651", lv="b",
+                                   ex=datetime.now() + timedelta(days=3))
+    p = sql_pay.create_product("香港续期", "xs_renew", 7, Decimal("1"), enabled=True, server_id="hk")
+    o = run(service.start_order(651, p.id, "alipay", gateway=gateway)).order
+    assert o.action == sql_pay.ACTION_XS_RENEW
+    pay_order(o)
+    assert db.order.get_order(o.out_trade_no).status == "fulfilled"
+    assert len(group_messages) == 1
+    assert re.fullmatch(rf"· 🧪 体验服码使用 - \[用户651\]\(tg://user\?id=651\) 使用了 "
+                        rf"SAKURA-hk-XRNV_[A-Za-z0-9]{{3}}{MASK}", group_messages[0])
 
 
 def test_name_markdown_is_cleaned():
