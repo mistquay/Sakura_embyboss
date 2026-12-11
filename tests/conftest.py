@@ -37,7 +37,7 @@ class FakeTelegramClient:
 
     def __init__(self):
         self.handlers = []
-        self.me = SimpleNamespace(username="testbot")
+        self.me = SimpleNamespace(username="testbot", usernames=None)
 
     def _register(self, kind, flt):
         def deco(fn):
@@ -71,8 +71,8 @@ def _install_stubs():
     bot.config = SimpleNamespace(xservers=[])  # 体验服配置，用例里按需替换
     bot.bot = FakeTelegramClient()
     sys.modules["bot"] = bot
-    # 面板模块所在的包用只带 __path__ 的桩，避免触发 bot/modules/panel/__init__.py 导入全部面板
-    for pkg in ("bot.modules", "bot.modules.panel"):
+    # 面板 / 命令模块所在的包用只带 __path__ 的桩，避免触发包的 __init__.py 导入全部面板 / 命令
+    for pkg in ("bot.modules", "bot.modules.panel", "bot.modules.commands"):
         mod = types.ModuleType(pkg)
         mod.__path__ = [str(ROOT / pkg.replace(".", "/"))]
         sys.modules[pkg] = mod
