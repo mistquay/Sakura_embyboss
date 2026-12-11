@@ -30,7 +30,7 @@ from bot.modules.commands.partition_code import _redeem_partition_code
 from bot.modules.commands.exchange import rgs_code
 from bot.modules.commands.xserver_code import xs_redeem_code
 from bot.sql_helper.sql_code import sql_count_c_code
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2
 
 # 自助删号：安全码验证通过后记 {tg: 验证时刻}，点「确定」时取走；没验证或超时的 'delemby' 点击不执行删除
@@ -385,7 +385,7 @@ async def bind_tg(_, call):
 # kill yourself
 @bot.on_callback_query(filters.regex('delme'))
 async def del_me(_, call):
-    e = sql_get_emby(tg=call.from_user.id)
+    e = sql_get_emby_by_tg(call.from_user.id)
     if e is None:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
     else:
@@ -432,7 +432,7 @@ async def del_emby(_, call):
         return await callAnswer(call, '⚠️ 按钮已失效，请重新点「删除账号」操作', True)
     if not _take_del_verified(tg):
         return await callAnswer(call, '⚠️ 安全码验证已过期，请重新点「删除账号」验证', True)
-    e = sql_get_emby(tg=tg)
+    e = sql_get_emby_by_tg(tg)
     if e is None or e.embyid is None:
         return await callAnswer(call, '未查询到账户，不许乱点！💢', True)
 
@@ -514,7 +514,7 @@ async def reset(_, call):
 # 显示/隐藏某些库
 @bot.on_callback_query(filters.regex('embyblock'))
 async def embyblocks(_, call):
-    data = sql_get_emby(tg=call.from_user.id)
+    data = sql_get_emby_by_tg(call.from_user.id)
     if not data:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
     if data.embyid is None:
@@ -558,7 +558,7 @@ async def embyblocks(_, call):
 
 async def _own_block_embyid(call):
     """显隐媒体库只操作点击者自己的账户：按 TG 从数据库取 embyid（不信任按钮数据），条件同 embyblocks 菜单。"""
-    data = sql_get_emby(tg=call.from_user.id)
+    data = sql_get_emby_by_tg(call.from_user.id)
     if not data:
         await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
         return None

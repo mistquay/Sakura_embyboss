@@ -175,6 +175,18 @@ def sql_get_emby(tg):
             return None
 
 
+def sql_get_emby_by_tg(tg):
+    """
+    只按 TG 主键查一条 emby 记录。sql_get_emby 会同时匹配 name / embyid（MySQL 里字符串列和整数比较还会转成数字比），
+    可能拿到别人的行；删号等只该操作点击者本人账户的地方用这个。
+    """
+    with Session() as session:
+        try:
+            return session.get(Emby, int(tg))
+        except Exception:
+            return None
+
+
 # def sql_get_emby_by_embyid(embyid):
 #     """
 #     Retrieve an Emby object from the database based on the provided Emby ID.

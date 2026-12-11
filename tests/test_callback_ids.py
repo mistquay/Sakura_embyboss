@@ -338,3 +338,18 @@ def test_admin_uinfo_disable_with_uuid(env, monkeypatch):
     assert click(env, USER, f"uinfo_disable-{UUID}") is None  # 非管理员
     assert click(env, ADMIN, f"uinfo_disable-{UUID}") == "uinfo_disable_cb"
     assert changed == [(UUID, True)] and get_user(USER).lv == "c"
+
+
+def test_lookup_is_by_tg_only_not_name(env):
+    """sql_get_emby 会按 tg / name / embyid 任一匹配：别人的 Emby 名恰好是点击者的 TG 号时，删号和显隐也只动点击者自己的行。"""
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(OTHER, embyid=OTHER_UUID, lv="b")  # tg 更小，按主键顺序排在前面
+    sql_update_emby(Emby.tg == OTHER, name=str(USER), pwd2="9999")
+    add_user(USER, embyid=UUID, lv="b")
+    sql_update_emby(Emby.tg == USER, pwd2="1234")
+    click(env, USER, "emby_block")
+    assert env.emby.hidden == [UUID]
+    _verify_delme(env, USER)
+    click(env, USER, "delemby")
+    assert env.emby.deleted == [UUID]
+    assert get_user(USER).embyid is None and get_user(OTHER).embyid == OTHER_UUID
