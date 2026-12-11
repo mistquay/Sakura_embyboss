@@ -1,10 +1,11 @@
 """
 付费开通后的群提示。和原来兑换码 / 白名单的群提示发到同一个群（config.group 的第一个，与 sendMessage(send=True) 一致，
-不发频道），文案和原来兑换码时一模一样，群里看不出是付费开通的：
+不发频道），注册 / 续期 / 体验服的文案和原来兑换码时一模一样，群里都看不出是付费开通的：
 
 - 注册：照搬兑换注册码（exchange.py）的「· 🎟️ 注册码使用 - 某某 [tg] 使用了 码」。
 - 续期：照搬兑换续期码的「· 🎟️ 续期码使用 - 某某 [tg] 使用了 码 / · 📅 实时到期 - 时间」。
-- 白名单：照搬「兑换商店」兑换白名单时转发到群里的那条：随机白名单语录 +「🎉 恭喜 某某 今日晋升，<logo>白名单」。
+- 白名单：单独设计的一条（不带 logo）：上下分隔线，中间斜体的随机白名单语录（与兑换商店同一个语录库）+
+  「👑 恭喜 某某 晋升 **白名单**」+「永久席位 · 自此不问归期」。白名单码、兑换商店、/prouser 原来的提示不受影响。
 - 体验服：照搬体验服码（xserver_code.py）的「· 🧪 体验服码使用 - 某某 使用了 码」。
 
 「码」按原来生成码的格式现拼一串（{logo}-{天数}-Register_ / Renew_ + 10 位随机；体验服 {logo}-{体验服编号}-XREG_ /
@@ -115,7 +116,7 @@ def xs_code(logo: str, server_id: str, renew: bool) -> str:
     return mask_code(f"{logo}-{server_id}{'-XRNV_' if renew else '-XREG_'}{_rand()}")
 
 
-# ---------- 文案（与原兑换码的群提示逐字一致） ----------
+# ---------- 文案（注册 / 续期 / 体验服与原兑换码的群提示逐字一致；白名单单独设计） ----------
 
 def register_text(link: str, tg: int, code: str) -> str:
     return f"· 🎟️ 注册码使用 - {link} [{tg}] 使用了 {code}"
@@ -125,9 +126,23 @@ def renew_text(link: str, tg: int, code: str, ex: Optional[datetime]) -> str:
     return f"· 🎟️ 续期码使用 - {link} [{tg}] 使用了 {code}\n· 📅 实时到期 - {_ex_text(ex)}"
 
 
-def whitelist_text(link: str, wh_msg: str = "", logo: str = "") -> str:
-    head = f"**{wh_msg}**\n\n" if wh_msg else ""
-    return f"{head}🎉 恭喜 {link} 今日晋升，{logo}白名单"
+WHITELIST_RULE = "✦" + "━" * 14 + "✦"  # 共 16 个字符，手机上不折行
+_OPEN_QUOTES = "「『“‘\"'《〈"
+
+
+def _quoted(wh_msg: str) -> str:
+    """语录自己已经带引号就原样用，否则套「」。"""
+    return wh_msg if wh_msg[:1] in _OPEN_QUOTES else f"「{wh_msg}」"
+
+
+def whitelist_text(link: str, wh_msg: str = "") -> str:
+    """付费白名单的群提示。斜体用 Pyrogram Markdown 的 __…__（单个 _ 不是斜体）；取不到语录时省掉语录那一段。"""
+    wh_msg = (wh_msg or "").strip()
+    quote = f"__{_quoted(wh_msg)}__\n\n" if wh_msg else ""
+    return (f"{WHITELIST_RULE}\n{quote}"
+            f"👑 恭喜 {link} 晋升 **白名单**\n"
+            f"永久席位 · 自此不问归期\n"
+            f"{WHITELIST_RULE}")
 
 
 def xs_text(link: str, code: str) -> str:
@@ -154,7 +169,7 @@ async def announce_renew(tg: int, days: Optional[int], ex: Optional[datetime]) -
 
 
 async def announce_whitelist(tg: int) -> bool:
-    return await _send(lambda link: whitelist_text(link, _wh_msg(), _logo()), tg, "付费白名单")
+    return await _send(lambda link: whitelist_text(link, _wh_msg()), tg, "付费白名单")
 
 
 async def announce_xs(tg: int, server_id: str, renew: bool) -> bool:

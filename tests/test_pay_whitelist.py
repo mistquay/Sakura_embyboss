@@ -3,7 +3,8 @@
 
 白名单：等同管理员给白名单（只改 lv='a'，不动到期时间）；有号直接升、没号走付费开号后即白名单（到期写 2099）；
 已是白名单下单前拦住；付款后账号变化转人工；向导里按钮选类型、不用选时长。
-群提示：注册 / 续期 / 白名单 / 体验服各发一条，文案与原来兑换码时逐字一致（码按原格式现拼后打码，不入库），
+群提示：注册 / 续期 / 白名单 / 体验服各发一条；注册 / 续期 / 体验服与原来兑换码时逐字一致（码按原格式现拼后打码，不入库），
+白名单单独设计（分隔线 + 斜体语录 + 晋升白名单，不带 logo）；
 不带"购买"、金额、订单号、支付方式；只在订单完成那一次发；发送失败不影响开通。
 """
 import re
@@ -141,7 +142,7 @@ def test_has_account_upgrades_to_whitelist_keeps_ex(db, pay, gateway, fulfiller,
     assert "白名单账号不受到期检测和观看保号（活跃度）检测影响。" in done[0]
     assert "离开群组" not in done[0] and "删号" not in done[0]
     assert len(group_messages) == 1
-    assert "恭喜 [用户610](tg://user?id=610) 今日晋升" in group_messages[0] and "白名单" in group_messages[0]
+    assert "👑 恭喜 [用户610](tg://user?id=610) 晋升 **白名单**" in group_messages[0]
     assert_no_pay_info(group_messages, o)
 
 
@@ -234,7 +235,7 @@ def test_no_account_registers_as_whitelist(db, pay, gateway, fulfiller, messages
     assert (user.lv, user.embyid, user.ex) == ("a", "e630", PERMANENT_EX)
     assert db.order.get_order(o.out_trade_no).status == "fulfilled"
     run(fulfill.announce_paid_register(o.out_trade_no, 630))
-    assert len(group_messages) == 1 and "今日晋升" in group_messages[0]
+    assert len(group_messages) == 1 and "👑 恭喜 [用户630](tg://user?id=630) 晋升 **白名单**" in group_messages[0]
     assert_no_pay_info(group_messages, o)
 
 
@@ -357,12 +358,64 @@ def test_notice_texts_match_original_exchange_lines():
         f"· 🎟️ 续期码使用 - {link} [1] 使用了 {code}\n· 📅 实时到期 - 2027-01-10 12:00:00"
     assert group_notice.xs_text(link, code) == f"· 🧪 体验服码使用 - {link} 使用了 {code}"
     for t in (group_notice.register_text(link, 1, code), group_notice.renew_text(link, 1, code, ex),
-              group_notice.xs_text(link, code), group_notice.whitelist_text(link, "x", "L")):
+              group_notice.xs_text(link, code), group_notice.whitelist_text(link, "x")):
         assert "购买" not in t and "付费" not in t
     src = (ROOT / "bot" / "modules" / "commands" / "exchange.py").read_text(encoding="utf-8")
     assert "· 🎟️ 注册码使用 - " in src and "· 🎟️ 续期码使用 - " in src and "· 📅 实时到期 - {ex_new}" in src
     xs_src = (ROOT / "bot" / "modules" / "commands" / "xserver_code.py").read_text(encoding="utf-8")
     assert "· 🧪 体验服码使用 - " in xs_src and "使用了 {masked}" in xs_src
+
+
+# ---------- 白名单群提示（单独设计，不带 logo） ----------
+
+RULE = "✦━━━━━━━━━━━━━━✦"
+
+
+def test_whitelist_notice_layout():
+    link = "[a](tg://user?id=1)"
+    assert group_notice.WHITELIST_RULE == RULE and len(RULE) <= 16  # 手机上不折行
+    assert group_notice.whitelist_text(link, "仰天大笑出门去，我辈岂是蓬蒿人。") == (
+        f"{RULE}\n"
+        "__「仰天大笑出门去，我辈岂是蓬蒿人。」__\n\n"
+        f"👑 恭喜 {link} 晋升 **白名单**\n"
+        "永久席位 · 自此不问归期\n"
+        f"{RULE}")
+    # 语录自己带引号就不再套「」
+    assert "__“天生我材必有用”__\n" in group_notice.whitelist_text(link, "“天生我材必有用”")
+    assert "__「既有」__\n" in group_notice.whitelist_text(link, "「既有」")
+    # 取不到语录时省掉语录段
+    assert group_notice.whitelist_text(link, "") == (
+        f"{RULE}\n👑 恭喜 {link} 晋升 **白名单**\n永久席位 · 自此不问归期\n{RULE}")
+
+
+def test_whitelist_notice_renders_in_pyrogram_markdown():
+    """按 Bot 实际的解析方式（Pyrogram 默认 Markdown）解析：语录斜体、白名单加粗、名字可点，不残留标记符。"""
+    import asyncio
+    from pyrogram.parser import Parser
+    t = group_notice.whitelist_text("[某某](tg://user?id=7)", "岂曰无衣，与子同白\n(●'◡'●)")
+    r = asyncio.run(Parser(None).parse(t, None))
+    msg = r["message"]
+    assert "_" not in msg and "*" not in msg and "[" not in msg
+    kinds = {type(e).__name__ for e in r["entities"]}
+    assert {"MessageEntityItalic", "MessageEntityBold", "InputMessageEntityMentionName"} <= kinds
+    assert all(len(line) <= 16 for line in msg.splitlines() if "━" in line)
+
+
+def test_paid_whitelist_notice_has_no_logo(db, pay, gateway, fulfiller, group_messages, logo, monkeypatch):
+    monkeypatch.setattr(group_notice, "_wh_msg", lambda: "长风破浪会有时，直挂云帆济沧海。")
+    add_user(640, embyid="e640", lv="b", ex=datetime.now())
+    o = run(service.start_order(640, wl_product().id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    assert group_messages == [group_notice.whitelist_text("[用户640](tg://user?id=640)",
+                                                          "长风破浪会有时，直挂云帆济沧海。")]
+    assert logo not in group_messages[0] and "今日晋升" not in group_messages[0]
+    assert_no_pay_info(group_messages, o)
+
+
+def test_original_whitelist_notices_untouched():
+    """白名单码、兑换商店、/prouser 原来的群提示不动。"""
+    src = (ROOT / "bot" / "modules" / "panel" / "member_panel.py").read_text(encoding="utf-8")
+    assert "今日晋升，{ranks[\"logo\"]}白名单" in src
 
 
 # ---------- 体验服（与原体验服码逐字一致） ----------
