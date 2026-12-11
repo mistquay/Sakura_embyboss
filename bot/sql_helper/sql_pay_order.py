@@ -27,6 +27,7 @@ from bot.sql_helper import Session
 from bot.sql_helper import sql_pay
 from bot.sql_helper.sql_pay import (ACTION_REGISTER, LATE_PAYABLE_STATUSES, LIMIT_COUNTED_STATUSES, STATUS_CANCELLED,
                                     STATUS_EXPIRED, STATUS_FAILED, STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING,
+                                    STATUS_REJECTED,
                                     PayOrder, PayProduct)
 
 MANUAL_STOCK = "stock"            # 迟到付款时库存不够
@@ -125,12 +126,23 @@ def get_active_pending_orders(tg: int, created_after: datetime) -> List[PayOrder
 
 
 def get_order_stats_since(tg: int, since: datetime) -> Tuple[int, Optional[datetime]]:
-    """某用户在 since 之后创建的订单数（任何状态）和最新的创建时间。下单频率限制用。"""
+    """
+    某用户在 since 之后创建的订单数和最新的创建时间。下单频率限制用。
+    不含网关明确拒单（rejected）的订单：平台没建单，不该挡住用户马上重试；它们另由 count_rejected_since 限量。
+    """
     with Session() as session:
         count, latest = (session.query(func.count(PayOrder.out_trade_no), func.max(PayOrder.created_at))
-                         .filter(PayOrder.tg == tg, PayOrder.created_at > since)
+                         .filter(PayOrder.tg == tg, PayOrder.created_at > since, PayOrder.status != STATUS_REJECTED)
                          .one())
         return int(count or 0), latest
+
+
+def count_rejected_since(tg: int, since: datetime) -> int:
+    """某用户在 since 之后被网关明确拒单的订单数。"""
+    with Session() as session:
+        return int(session.query(func.count(PayOrder.out_trade_no))
+                   .filter(PayOrder.tg == tg, PayOrder.created_at > since, PayOrder.status == STATUS_REJECTED)
+                   .scalar() or 0)
 
 
 def get_awaiting_register_orders(tg: int) -> List[PayOrder]:
@@ -183,9 +195,10 @@ def touch_last_query(out_trade_no: str, now: datetime) -> None:
     _simple_update(out_trade_no, "记录查单时间", last_query_at=now)
 
 
-# ---------- 关单（pending -> cancelled / expired / failed），同事务退库存 ----------
+# ---------- 关单（pending -> cancelled / expired / failed / rejected），同事务退库存 ----------
 
-_CLOSE_TIME_FIELD = {STATUS_CANCELLED: "cancelled_at", STATUS_EXPIRED: "expired_at", STATUS_FAILED: "expired_at"}
+_CLOSE_TIME_FIELD = {STATUS_CANCELLED: "cancelled_at", STATUS_EXPIRED: "expired_at", STATUS_FAILED: "expired_at",
+                     STATUS_REJECTED: "expired_at"}
 
 
 def close_order(out_trade_no: str, to_status: str, operator_tg: Optional[int] = None,

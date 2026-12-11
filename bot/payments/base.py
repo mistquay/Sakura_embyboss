@@ -23,6 +23,19 @@ class PaymentGatewayError(PaymentError):
     """网关返回失败（code != 1、响应不是 JSON、字段缺失）或网络错误/超时。"""
 
 
+class PaymentGatewayRejected(PaymentGatewayError):
+    """
+    网关明确拒绝（返回了合法 JSON，code 表示失败，如上游商户被封）：平台没有建单，结果是确定的。
+    code / msg 是平台原样返回的值（V1 的 msg 已去掉商户密钥），可能含任意字符，展示或写日志前要经 log_safe。
+    网络错误、HTTP 非 200、非 JSON、验签失败、缺字段等结果不确定的情况仍抛 PaymentGatewayError。
+    """
+
+    def __init__(self, message: str, code: Any = None, msg: Any = None):
+        super().__init__(message)
+        self.code = code
+        self.msg = msg
+
+
 @dataclass(frozen=True)
 class CreateResult:
     """下单结果。kind 为 payurl / qrcode / urlscheme 之一，value 是对应的字符串（qrcode 是待编码的文本，不是图片）。"""

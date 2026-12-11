@@ -11,7 +11,7 @@ from pydantic import SecretStr
 
 from bot.payments import epay_gateway as eg
 from bot.payments.base import (CreateResult, PaymentConfigError, PaymentGateway, PaymentGatewayError,
-                               QueryResult)
+                               PaymentGatewayRejected, QueryResult)
 from bot.payments.qr import render_qrcode_png
 from bot.schemas.schemas import Pay
 
@@ -235,18 +235,20 @@ def test_create_order_sends_return_url_and_signs_it(gw):
 def test_create_order_gateway_error(gw, logs):
     with aioresponses() as m:
         m.post(CREATE_URL, payload={"code": -1, "msg": "签名错误"})
-        with pytest.raises(PaymentGatewayError) as ei:
+        with pytest.raises(PaymentGatewayRejected) as ei:
             _create(gw)
     assert "签名错误" in str(ei.value)
+    assert (ei.value.code, ei.value.msg) == (-1, "签名错误")
     assert_no_key(logs, ei.value)
 
 
 def test_create_order_error_msg_echoing_key_is_redacted(gw, logs):
     with aioresponses() as m:
         m.post(CREATE_URL, payload={"code": 0, "msg": f"bad key {KEY}"})
-        with pytest.raises(PaymentGatewayError) as ei:
+        with pytest.raises(PaymentGatewayRejected) as ei:
             _create(gw)
     assert_no_key(logs, ei.value)
+    assert KEY not in str(ei.value.msg)  # 面板会把 msg 展示给 owner / 管理员
 
 
 def test_create_order_missing_link(gw):
@@ -278,6 +280,22 @@ def test_create_order_http_error(gw):
         m.post(CREATE_URL, status=500, body="err")
         with pytest.raises(PaymentGatewayError):
             _create(gw)
+
+
+@pytest.mark.parametrize("mock", [
+    dict(exception=asyncio.TimeoutError()),
+    dict(status=500, body="err"),
+    dict(body="<html>502 Bad Gateway</html>", content_type="text/html"),
+    dict(payload={"code": 1, "trade_no": "T1"}),
+    dict(payload={"code": 1, "qrcode": "weixin://x"}),
+])
+def test_create_order_uncertain_failures_are_not_rejected(gw, mock):
+    """网络、HTTP、非 JSON、缺字段：结果不确定，抛基类（照常计入下单限流），不是「明确拒单」。"""
+    with aioresponses() as m:
+        m.post(CREATE_URL, **mock)
+        with pytest.raises(PaymentGatewayError) as ei:
+            _create(gw)
+    assert not isinstance(ei.value, PaymentGatewayRejected)
 
 
 def test_create_order_json_with_text_content_type(gw):

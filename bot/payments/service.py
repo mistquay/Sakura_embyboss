@@ -7,7 +7,8 @@ expired / failed）→ 提交。提交后依次：删除二维码、私聊「已
 执行一次（重复回调、并发的回调与对账只会有一方命中），失败只记日志，不回滚 paid（由对账里的补偿重试兜底）。
 
 下单限流（借用）：每人同时最多 1 笔未超时的待支付订单（再点购买会复用它，并删掉旧二维码重发）；60 秒内最多新建
-1 单、每小时最多 5 单。计数直接查 pay_order，重启不清零。同一用户连点由进程内按用户的 asyncio 锁串行化。
+1 单、每小时最多 5 单。网关明确拒单（rejected，平台没建单）的订单不计入这两项，另限每小时最多 10 次；网络超时等
+结果不确定的失败单（failed）照常计入。计数直接查 pay_order，重启不清零。同一用户连点由进程内按用户的 asyncio 锁串行化。
 
 时钟：一律 datetime.now()（Bot 进程本地时间），与 emby 表、定时任务一致。
 日志：订单号、trade_no 等外部输入一律经 log_safe 转义；密钥不进日志。
@@ -21,14 +22,15 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Mapping, Optional, Tuple
 
 from bot import LOGGER
-from bot.payments.base import CreateResult, PaymentConfigError, PaymentError, PaymentGateway, log_safe
+from bot.payments.base import (CreateResult, PaymentConfigError, PaymentError, PaymentGateway,
+                               PaymentGatewayRejected, log_safe)
 from bot.payments import gateways
 from bot.payments.epay_gateway import PAY_TYPES
 from bot.sql_helper import Session
 from bot.sql_helper import sql_pay, sql_pay_order
 from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, KIND_ANY, KIND_REGISTER, KIND_RENEW,
                                     LATE_PAYABLE_STATUSES, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED,
-                                    STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING, PayOrder)
+                                    STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING, STATUS_REJECTED, PayOrder)
 
 SOURCE_NOTIFY = "notify"
 SOURCE_RECONCILE = "reconcile"
@@ -54,6 +56,8 @@ FULFILL_SKIPPED = "skipped"
 MAX_PENDING_PER_USER = 1
 ORDER_MIN_INTERVAL_SECONDS = 60
 MAX_ORDERS_PER_HOUR = 5
+# 网关明确拒单不计入上面两项（用户可以马上重试），但每次仍会建一行订单、请求一次网关，单独限量防刷
+MAX_REJECTED_PER_HOUR = 10
 NOTIFY_TIMEOUT_SECONDS = 15
 
 _RAW_EXCLUDED = ("sign", "sign_type", "key")
@@ -263,7 +267,10 @@ def _reuse_or_limit(tg: int, pay, now: datetime) -> Optional[StartedOrder]:
             return StartedOrder(order=latest, result=result, expire_at=expire_at, reused=True)
         minutes = max(1, int((expire_at - now).total_seconds() // 60) + 1)
         raise OrderRefused(f"你有一笔订单正在创建或待支付，请先完成或取消，或约 {minutes} 分钟后再试。")
-    count, latest_at = sql_pay_order.get_order_stats_since(tg, now - timedelta(hours=1))
+    hour_ago = now - timedelta(hours=1)
+    if sql_pay_order.count_rejected_since(tg, hour_ago) >= MAX_REJECTED_PER_HOUR:
+        raise OrderRefused("支付平台多次拒绝下单，请稍后再试或联系管理员。")
+    count, latest_at = sql_pay_order.get_order_stats_since(tg, hour_ago)
     if latest_at is not None and (now - latest_at).total_seconds() < ORDER_MIN_INTERVAL_SECONDS:
         wait = ORDER_MIN_INTERVAL_SECONDS - int((now - latest_at).total_seconds())
         raise OrderRefused(f"下单太频繁，请 {max(wait, 1)} 秒后再试。")
@@ -276,7 +283,7 @@ async def start_order(tg: int, product_id: int, pay_type: str,
                       gateway: Optional[PaymentGateway] = None) -> StartedOrder:
     """
     下单：资格检查 → 限流（已有待支付订单时直接返回它，reused=True）→ 事务内限购 + 预占库存 + 建 pending 单
-    → 调网关 → 保存支付链接。网关失败时订单置为 failed 并退库存，再抛原异常。
+    → 调网关 → 保存支付链接。网关失败时订单置为 failed（网关明确拒单则为 rejected）并退库存，再抛原异常。
     """
     pay = pay_config()
     if pay_type not in PAY_TYPES or pay_type not in pay.pay_types:
@@ -307,8 +314,9 @@ async def start_order(tg: int, product_id: int, pay_type: str,
             result = await gateway.create_order(out_trade_no=no, pay_type=pay_type, name=order.product_name,
                                                 amount=order.amount, notify_url=notify_url, clientip=pay.clientip)
         except Exception as e:
-            closed = await asyncio.to_thread(sql_pay_order.close_order, no, STATUS_FAILED)
-            LOGGER.warning(f"网关下单失败，订单置为 failed={closed} out_trade_no={log_safe(no)}: {type(e).__name__}")
+            to_status = STATUS_REJECTED if isinstance(e, PaymentGatewayRejected) else STATUS_FAILED
+            closed = await asyncio.to_thread(sql_pay_order.close_order, no, to_status)
+            LOGGER.warning(f"网关下单失败，订单置为 {to_status}={closed} out_trade_no={log_safe(no)}: {type(e).__name__}")
             raise
         await asyncio.to_thread(sql_pay_order.set_order_payment, no, result.trade_no, pay_type, result.kind,
                                 result.value)
@@ -506,7 +514,7 @@ def cancel_result_text(result: str, order: Optional[PayOrder]) -> str:
 
 # ---------- 管理员 ----------
 
-MANUAL_PAY_ALLOWED = (STATUS_PENDING, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED)
+MANUAL_PAY_ALLOWED = (STATUS_PENDING, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_REJECTED)
 
 
 async def manual_mark_paid(out_trade_no: str, operator_tg: int) -> str:

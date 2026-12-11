@@ -22,7 +22,8 @@ from pydantic import SecretStr, ValidationError
 from bot.payments import epay_gateway as eg
 from bot.payments import epay_v2_gateway as v2
 from bot.payments import gateways, service
-from bot.payments.base import CreateResult, PaymentConfigError, PaymentGateway, PaymentGatewayError, QueryResult
+from bot.payments.base import (CreateResult, PaymentConfigError, PaymentGateway, PaymentGatewayError,
+                               PaymentGatewayRejected, QueryResult)
 from bot.schemas.schemas import Pay
 from conftest import KEY, ROOT, FakeGateway, add_product, add_user, get_user, make_pay, run
 from epay_v2_keys import (CREATE_SIGN, CREATE_SIGN_STRING, MERCHANT_PRIVATE_PKCS1, MERCHANT_PRIVATE_PKCS8,
@@ -313,9 +314,19 @@ def test_create_order_sends_device_and_custom_return_url(gw):
 def test_create_order_rejects(gw, logs, resp, match):
     with aioresponses() as m:
         m.post(CREATE_URL, payload=resp)
-        with pytest.raises(PaymentGatewayError, match=match):
+        with pytest.raises(PaymentGatewayError, match=match) as ei:
             _create(gw)
     assert_no_secret(logs)
+    # 只有 code 表示失败才是「明确拒单」；验签、时间戳、缺字段等是结果不确定的失败
+    assert isinstance(ei.value, PaymentGatewayRejected) is (not v2._code_ok(resp.get("code")))
+
+
+def test_create_order_code_failure_carries_code_and_msg(gw):
+    with aioresponses() as m:
+        m.post(CREATE_URL, payload={"code": -2, "msg": "上游商户账号已被封禁，请联系上游处理"})
+        with pytest.raises(PaymentGatewayRejected) as ei:
+            _create(gw)
+    assert (ei.value.code, ei.value.msg) == (-2, "上游商户账号已被封禁，请联系上游处理")
 
 
 def test_create_order_redirect_not_followed(gw):

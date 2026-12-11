@@ -6,14 +6,14 @@ callback_data 一律用 pay: 前缀并在本模块里锚定（^...$），避免�
 """
 import asyncio
 
-from pyrogram import filters
+from pyrogram import enums, filters
 from pyrogram.helpers import ikb
 
 from bot import LOGGER, bot
 from bot.func_helper.filters import user_in_group_on_filter
 from bot.func_helper.msg_utils import callAnswer, editMessage
 from bot.payments import qr_messages, service, xserver_goods
-from bot.payments.base import PaymentConfigError, PaymentError, log_safe
+from bot.payments.base import PaymentConfigError, PaymentError, PaymentGatewayRejected, log_safe
 from bot.payments.fulfill import awaiting_register_order
 from bot.payments.qr_messages import PAY_TYPE_NAMES
 from bot.payments.textfit import fit, short
@@ -32,6 +32,24 @@ def _product_line(p) -> str:
     limit = "" if p.per_user_limit is None else f"，每人限购 {p.per_user_limit}"
     desc = f"\n   __{short(p.description, 60)}__" if p.description else ""
     return f"· **{p.name}** | {days_text(p.days)} | {p.price} 元{stock}{limit}{desc}"
+
+
+REJECT_MSG_LIMIT = 100
+
+
+def _is_staff(uid) -> bool:
+    """owner 或管理员。运行时读 bot 包（不是 Client），管理员列表可能在运行中被修改。"""
+    import bot as bot_pkg
+    return bot_pkg.is_owner(uid) or uid in bot_pkg.admins
+
+
+def create_failed_text(uid, e: Exception) -> str:
+    """下单失败提示。owner / 管理员额外看到平台返回的 code 和 msg（经 log_safe 转义截断，只取这两个字段）。"""
+    text = '⚠️ 下单失败，请稍后再试。'
+    if isinstance(e, PaymentGatewayRejected) and _is_staff(uid):
+        text += (f"\n\n支付平台拒绝下单（仅 owner / 管理员可见）：\n"
+                 f"code={log_safe(e.code, 16)}\nmsg={log_safe(e.msg, REJECT_MSG_LIMIT)}")
+    return text
 
 
 async def _precheck(call):
@@ -154,7 +172,9 @@ async def pay_create(_, call):
         return await editMessage(call, '⚠️ 支付通道暂不可用，请联系管理员。', ikb([[('🔙 返回', 'pay:buy')]]))
     except (PaymentError, ValueError) as e:
         LOGGER.warning(f"下单失败 tg={tg}: {type(e).__name__}: {log_safe(e, 200)}")
-        return await editMessage(call, '⚠️ 下单失败，请稍后再试。', ikb([[('🔙 返回', 'pay:buy')]]))
+        # 平台 msg 是外部文本，可能含 Markdown / HTML 字符：这条提示不做格式解析
+        return await editMessage(call, create_failed_text(tg, e), ikb([[('🔙 返回', 'pay:buy')]]),
+                                 parse_mode=enums.ParseMode.DISABLED)
 
     order = started.order
     try:

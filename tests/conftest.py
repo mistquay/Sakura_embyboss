@@ -64,6 +64,7 @@ def _install_stubs():
     bot.owner = 1
     bot.owners = [1, 2]  # 两个 owner：验证列表写法下第二个 owner 也有 owner 权限
     bot.admins = [9]
+    bot.is_owner = lambda uid: uid in bot.owners
     bot.group = [-1001]
     bot.prefixes = ['/']
     bot.api = SimpleNamespace(status=True)

@@ -20,7 +20,7 @@ import aiohttp
 
 from bot import LOGGER
 from bot.payments.base import (CREATE_KINDS, CreateResult, PaymentConfigError, PaymentGatewayError,
-                               QueryResult, log_safe)
+                               PaymentGatewayRejected, QueryResult, log_safe)
 
 SIGN_EXCLUDED = ("sign", "sign_type")
 PAY_TYPES = ("alipay", "wxpay")
@@ -172,7 +172,8 @@ class EpayGateway:
             msg = self._redact(data.get("msg", ""))
             LOGGER.warning(f"易支付下单失败 out_trade_no={log_safe(out_trade_no)} code={log_safe(data.get('code'), 16)} "
                            f"msg={log_safe(msg, 200)}")
-            raise PaymentGatewayError(f"易支付下单失败: code={log_safe(data.get('code'), 16)} msg={log_safe(msg, 200)}")
+            raise PaymentGatewayRejected(f"易支付下单失败: code={log_safe(data.get('code'), 16)} msg={log_safe(msg, 200)}",
+                                         code=data.get("code"), msg=msg)
         trade_no = data.get("trade_no")
         if _is_empty(trade_no):
             raise PaymentGatewayError("易支付下单返回缺少 trade_no")

@@ -37,6 +37,7 @@ class Recorder:
     def __init__(self):
         self.events = []
         self.replies = []
+        self.edit_kwargs = []
 
     async def answer(self, call, text, show_alert=False):
         self.events.append(("answer", text, show_alert))
@@ -44,6 +45,7 @@ class Recorder:
 
     async def edit(self, call, text, buttons=None, *a, **k):
         self.events.append(("edit", text, buttons))
+        self.edit_kwargs.append(k)
         return True
 
     async def send(self, msg, text, buttons=None, *a, **k):
@@ -144,6 +146,39 @@ def test_user_buy_flow_rebuy_and_cancel(ui, db):
     assert ("delete", USER, 1002) in ui.qr.calls
     assert db.order.get_order(no).qr_message_id is None
     assert db.pay.get_product(reg.id).stock == 3
+
+
+def test_create_failure_shows_platform_reason_only_to_staff(ui, db):
+    from pyrogram import enums
+    from bot.payments.base import PaymentGatewayError, PaymentGatewayRejected
+    p = add_product(name="续期卡", kind="any", price="2.00")
+    long_msg = "上游商户账号已被封禁，请联系上游处理 *bold* `x` <b>y</b>\n伪造一行" + "很长" * 200
+    ui.gateway.create_exc = PaymentGatewayRejected("易支付下单失败", code=-2, msg=long_msg)
+    for uid in (OWNER, 2, ADMIN, USER):
+        add_user(uid)
+        click(uid, f"pay:t:{p.id}:alipay")
+        text = ui.last("edit")[1]
+        assert text.startswith("⚠️ 下单失败，请稍后再试。")
+        assert ui.edit_kwargs[-1].get("parse_mode") == enums.ParseMode.DISABLED  # msg 里的 Markdown 不会弄坏消息
+        if uid == USER:
+            assert text == "⚠️ 下单失败，请稍后再试。"
+            continue
+        assert "code='-2'" in text and "上游商户账号已被封禁" in text
+        assert "\n伪造一行" not in text and "\\n伪造一行" in text  # 换行被转义
+        assert len(text) < 250  # msg 截断
+    # 拒单不计入下单间隔：普通用户马上再点仍会请求网关
+    created = len(ui.gateway.created)
+    click(USER, f"pay:t:{p.id}:alipay")
+    assert len(ui.gateway.created) == created + 1
+    # 结果不确定的失败（超时等）：owner 也只看到通用提示，不拼异常文本
+    ui.gateway.create_exc = PaymentGatewayError("易支付请求失败 /api/pay/create: TimeoutError")
+    add_user(3)
+    bot.owners.append(3)
+    try:
+        click(3, f"pay:t:{p.id}:alipay")
+    finally:
+        bot.owners.remove(3)
+    assert ui.last("edit")[1] == "⚠️ 下单失败，请稍后再试。"
 
 
 def test_disabled_user_and_switch_off(ui, db, monkeypatch):

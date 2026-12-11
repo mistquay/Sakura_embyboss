@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from bot import LOGGER
 from bot.payments.base import (PAY_URL, QRCODE, URL_SCHEME, CreateResult, PaymentConfigError, PaymentGatewayError,
-                               QueryResult, log_safe)
+                               PaymentGatewayRejected, QueryResult, log_safe)
 from bot.payments.epay_gateway import (CENT, DEFAULT_TIMEOUT, PAY_TYPES, format_money, is_query_paid,
                                        request_json)
 
@@ -220,7 +220,8 @@ class EpayV2Gateway:
             msg = data.get("msg", "")
             LOGGER.warning(f"易支付{what}失败 out_trade_no={log_safe(out_trade_no)} code={log_safe(data.get('code'), 16)} "
                            f"msg={log_safe(msg, 200)}")
-            raise PaymentGatewayError(f"易支付{what}失败: code={log_safe(data.get('code'), 16)} msg={log_safe(msg, 200)}")
+            raise PaymentGatewayRejected(f"易支付{what}失败: code={log_safe(data.get('code'), 16)} msg={log_safe(msg, 200)}",
+                                         code=data.get("code"), msg=msg)
         if not is_sign_type_ok(data) or not verify(data, self._public_key):
             LOGGER.warning(f"易支付{what}返回验签失败 {log_path} out_trade_no={log_safe(out_trade_no)}")
             raise PaymentGatewayError(f"易支付{what}返回验签失败（检查 platform_public_key 是否为平台公钥）")

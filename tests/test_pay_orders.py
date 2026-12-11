@@ -6,7 +6,7 @@ import pytest
 
 import bot
 from bot.payments import service
-from bot.payments.base import PaymentGatewayError
+from bot.payments.base import PaymentGatewayError, PaymentGatewayRejected
 from conftest import FakeGateway, add_product, add_user, make_pay, run
 
 
@@ -153,6 +153,93 @@ def test_gateway_failure_marks_failed_and_releases_stock(db, pay):
     no = gw.created[0]["out_trade_no"]
     assert db.order.get_order(no).status == "failed"
     assert db.pay.get_product(p.id).stock == 2
+
+
+def _rejected():
+    return PaymentGatewayRejected("易支付下单失败", code=-2, msg="上游商户账号已被封禁，请联系上游处理")
+
+
+def test_gateway_rejected_does_not_block_immediate_retry(db, pay):
+    add_user(130)
+    p = add_product(stock=2)
+    gw = FakeGateway(create_exc=_rejected())
+    with pytest.raises(PaymentGatewayRejected):
+        start(130, p.id, gw)
+    first = gw.created[0]["out_trade_no"]
+    assert db.order.get_order(first).status == "rejected"
+    assert db.pay.get_product(p.id).stock == 2
+    # 马上再点：不被 60 秒间隔拦，确实又请求了网关
+    with pytest.raises(PaymentGatewayRejected):
+        start(130, p.id, gw)
+    assert len(gw.created) == 2
+    # 平台恢复后马上能下单；成功的这单照常计入间隔
+    gw.create_exc = None
+    o = start(130, p.id, gw).order
+    assert len(gw.created) == 3 and o.status == "pending"
+    run(service.cancel_order(130, o.out_trade_no, gateway=gw))
+    with pytest.raises(service.OrderRefused) as exc:
+        start(130, p.id, gw)
+    assert "频繁" in str(exc.value) and len(gw.created) == 3
+
+
+def test_uncertain_gateway_failure_still_counts(db, pay):
+    add_user(131)
+    p = add_product()
+    gw = FakeGateway(create_exc=PaymentGatewayError("易支付请求失败 /mapi.php: TimeoutError"))
+    with pytest.raises(PaymentGatewayError):
+        start(131, p.id, gw)
+    assert db.order.get_order(gw.created[0]["out_trade_no"]).status == "failed"
+    with pytest.raises(service.OrderRefused) as exc:
+        start(131, p.id, gw)
+    assert "频繁" in str(exc.value) and len(gw.created) == 1
+
+
+def test_rejected_orders_not_counted_per_hour_but_capped(db, pay):
+    add_user(132)
+    p = add_product()
+    gw = FakeGateway(create_exc=_rejected())
+    for _ in range(3):
+        with pytest.raises(PaymentGatewayRejected):
+            start(132, p.id, gw)
+    # 3 笔拒单不占每小时 5 单的额度
+    gw.create_exc = None
+    for _ in range(service.MAX_ORDERS_PER_HOUR):
+        age_orders(db, 132, 2)
+        o = start(132, p.id, gw).order
+        run(service.cancel_order(132, o.out_trade_no, gateway=gw))
+    age_orders(db, 132, 2)
+    with pytest.raises(service.OrderRefused) as exc:
+        start(132, p.id, gw)
+    assert "一小时" in str(exc.value)
+
+
+def test_rejected_orders_have_their_own_hourly_cap(db, pay):
+    add_user(133)
+    p = add_product()
+    gw = FakeGateway(create_exc=_rejected())
+    for _ in range(service.MAX_REJECTED_PER_HOUR):
+        with pytest.raises(PaymentGatewayRejected):
+            start(133, p.id, gw)
+    with pytest.raises(service.OrderRefused) as exc:
+        start(133, p.id, gw)
+    assert "多次拒绝" in str(exc.value)
+    assert len(gw.created) == service.MAX_REJECTED_PER_HOUR  # 到上限后不再请求网关
+    age_orders(db, 133, 61)
+    gw.create_exc = None
+    assert start(133, p.id, gw).order.status == "pending"
+
+
+def test_rejected_order_paid_late_still_goes_through(db, pay):
+    add_user(134)
+    p = add_product(price="2.00")
+    gw = FakeGateway(create_exc=_rejected())
+    with pytest.raises(PaymentGatewayRejected):
+        start(134, p.id, gw)
+    no = gw.created[0]["out_trade_no"]
+    result = run(service.handle_paid(no, "T-LATE", "2.00", "alipay", {"out_trade_no": no}, service.SOURCE_NOTIFY))
+    assert result == service.RESULT_PAID
+    assert db.order.get_order(no).status == "paid"
+    assert "rejected" in service.MANUAL_PAY_ALLOWED
 
 
 def test_disabled_product_and_pay_type(db, pay, gateway, monkeypatch):
