@@ -25,6 +25,7 @@ def _product_detail(p) -> str:
             f"· 每人限购 | {'不限' if p.per_user_limit is None else p.per_user_limit}\n"
             f"· 排序 | {p.sort}\n"
             f"· 说明 | {p.description or '无'}\n"
+            f"· 体验服 | {p.server_id or '—（主服商品）'}\n"
             f"· 已售（已付款+已完成） | {sales}", 900)
 
 
@@ -33,7 +34,7 @@ def _detail_ikb(p):
     return ikb([
         [('✏️ 名称', f'payp:e:{pid}:name'), ('✏️ 类型', f'payp:e:{pid}:kind'), ('✏️ 时长', f'payp:e:{pid}:days')],
         [('✏️ 价格', f'payp:e:{pid}:price'), ('✏️ 库存', f'payp:e:{pid}:stock'), ('✏️ 限购', f'payp:e:{pid}:limit')],
-        [('✏️ 排序', f'payp:e:{pid}:sort'), ('✏️ 说明', f'payp:e:{pid}:desc')],
+        [('✏️ 排序', f'payp:e:{pid}:sort'), ('✏️ 说明', f'payp:e:{pid}:desc'), ('✏️ 体验服', f'payp:e:{pid}:xsid')],
         [('⬇️ 下架' if p.enabled else '⬆️ 上架', f'payp:tg:{pid}'), ('🗑️ 删除', f'payp:del:{pid}')],
         [('🔙 商品列表', 'payp:list')],
     ])
@@ -41,8 +42,9 @@ def _detail_ikb(p):
 
 async def _show_list(call):
     products = sql_pay.list_products()
-    lines = [f"{'🟢' if p.enabled else '⚪'} #{p.id} {short(p.name, 16)} | {KIND_NAMES.get(p.kind, p.kind)} | "
-             f"{days_text(p.days)} | {p.price} 元" for p in products]
+    lines = [f"{'🟢' if p.enabled else '⚪'} #{p.id} {short(p.name, 16)} | {KIND_NAMES.get(p.kind, p.kind)}"
+             f"{f'[{short(p.server_id, 10)}]' if p.server_id else ''} | {days_text(p.days)} | {p.price} 元"
+             for p in products]
     text = "🛒 **商品管理**\n\n" + ("\n".join(lines) if lines else "还没有商品。") + \
            "\n\n🟢 上架中  ⚪ 已下架；用户只能看到上架中、类型匹配、有库存的商品。"
     rows = [[(f"#{p.id} {short(p.name, 24)}", f'payp:v:{p.id}')] for p in products]
@@ -96,7 +98,7 @@ async def payp_new(_, call):
     await editMessage(call, _product_detail(product), _detail_ikb(product))
 
 
-@bot.on_callback_query(filters.regex(r'^payp:e:\d+:(name|kind|days|price|stock|limit|sort|desc)$') & owner_filter)
+@bot.on_callback_query(filters.regex(r'^payp:e:\d+:(name|kind|days|price|stock|limit|sort|desc|xsid)$') & owner_filter)
 async def payp_edit(_, call):
     _, _, pid, code = call.data.split(':')
     p = sql_pay.get_product(int(pid))
@@ -110,6 +112,12 @@ async def payp_edit(_, call):
         return
     try:
         value = parse_field(field, text)
+        # 按改后的类型、时长、体验服整体校验（体验服商品不能永久、必须绑定已启用的体验服）
+        sql_pay.validate_product_change(p, **{field: value})
+        if field == "server_id" and value:
+            from bot.payments.xserver_goods import xs_config
+            if xs_config(value) is None:
+                raise ValueError(f"体验服「{value}」不存在或未启用")
     except ValueError as e:
         return await editMessage(call, f"⚠️ {e}", ikb([[('🔙 返回', f'payp:v:{p.id}')]]))
     if not sql_pay.update_product(p.id, **{field: value}):

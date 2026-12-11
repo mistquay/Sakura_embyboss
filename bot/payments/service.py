@@ -233,6 +233,12 @@ def check_buyer(tg: int, product_id: int) -> Tuple[Any, Any, str]:
     product = sql_pay.get_product(product_id)
     if product is None or not product.enabled:
         raise OrderRefused("这个商品已下架。")
+    if product.is_xserver:
+        from bot.payments import xserver_goods
+        try:
+            return user, product, xserver_goods.check_xs_buyer(user, product)
+        except xserver_goods.XsRefused as e:
+            raise OrderRefused(str(e)) from None
     action = resolve_action(product.kind, bool(user.embyid))
     if action is None:
         raise OrderRefused("这个商品只卖给还没有账号的人。" if product.kind == KIND_REGISTER

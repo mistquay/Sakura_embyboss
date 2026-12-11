@@ -23,8 +23,8 @@ from bot.payments.base import log_safe
 from bot.sql_helper import Session
 from bot.sql_helper import sql_pay_order
 from bot.sql_helper.sql_emby import Emby
-from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, KIND_ANY, STATUS_FULFILLED, STATUS_PAID,
-                                    PayOrder, days_text)
+from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, ACTION_XS_REGISTER, ACTION_XS_RENEW, KIND_ANY,
+                                    STATUS_FULFILLED, STATUS_PAID, PayOrder, days_text)
 from bot.sql_helper.sql_pay_order import MANUAL_HAS_ACCOUNT, MANUAL_NO_ACCOUNT, MANUAL_REASONS
 
 
@@ -162,6 +162,9 @@ async def fulfill_order(order: PayOrder) -> str:
         return await fulfill_renew(order)
     if order.action == ACTION_REGISTER:
         return await fulfill_register(order)
+    if order.action in (ACTION_XS_REGISTER, ACTION_XS_RENEW):
+        from bot.payments.fulfill_xserver import fulfill_xserver
+        return await fulfill_xserver(order)
     LOGGER.error(f"未知开通动作 out_trade_no={log_safe(order.out_trade_no)} action={order.action!r}")
     return service.FULFILL_SKIPPED
 

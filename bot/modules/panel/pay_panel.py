@@ -12,7 +12,7 @@ from pyrogram.helpers import ikb
 from bot import LOGGER, bot
 from bot.func_helper.filters import user_in_group_on_filter
 from bot.func_helper.msg_utils import callAnswer, editMessage
-from bot.payments import qr_messages, service
+from bot.payments import qr_messages, service, xserver_goods
 from bot.payments.base import PaymentConfigError, PaymentError, log_safe
 from bot.payments.fulfill import awaiting_register_order
 from bot.payments.qr_messages import PAY_TYPE_NAMES
@@ -65,14 +65,47 @@ async def pay_menu(_, call):
             ikb([[('👑 创建账户', f'pay:go:{pending.out_trade_no}')], [_back_button(False)]]))
     action = ACTION_RENEW if has_account else ACTION_REGISTER
     products = sql_pay.list_buyable_products(action)
+    xs_sections = xserver_goods.buyable_for(call.from_user.id)
     await callAnswer(call, '💳 购买')
-    if not products:
+    if not products and not xs_sections:
         return await editMessage(call, '🛒 暂时没有可购买的商品，请稍后再来。', ikb([[_back_button(has_account)]]))
-    title = '购买续期（时长按续期码规则叠加）' if has_account else '购买注册（付款后创建账户）'
-    lines = "\n".join(_product_line(p) for p in products)
-    rows = [[(f'{p.name} · {p.price} 元', f'pay:p:{p.id}')] for p in products]
+    parts, rows = [], []
+    if products:
+        title = '购买续期（时长按续期码规则叠加）' if has_account else '购买注册（付款后创建账户）'
+        parts.append(f"🛒 **{title}**\n" + "\n".join(_product_line(p) for p in products))
+        rows += [[(f'{p.name} · {p.price} 元', f'pay:p:{p.id}')] for p in products]
+    for xc, xs_products in xs_sections:
+        parts.append(f"🧪 **{xc.name}**\n" + "\n".join(_product_line(p) for p in xs_products))
+        rows += [[(f'🧪 {short(xc.name, 8)} · {p.name} · {p.price} 元', f'pay:p:{p.id}')] for p in xs_products]
     rows.append([_back_button(has_account)])
-    await editMessage(call, fit(f"🛒 **{title}**\n\n{lines}\n\n请选择商品："), ikb(rows))
+    await editMessage(call, fit("\n\n".join(parts) + "\n\n请选择商品："), ikb(rows))
+
+
+@bot.on_callback_query(filters.regex(r'^pay:xs:[0-9a-f]{2,100}$') & user_in_group_on_filter)
+async def pay_xs_menu(_, call):
+    """体验服面板里的「💳 购买」：只列这台体验服的商品。"""
+    user = await _precheck(call)
+    if user is None:
+        return
+    sid_hex = call.data.split(':')[2]
+    try:
+        sid = bytes.fromhex(sid_hex).decode('utf-8')
+    except ValueError:
+        return await callAnswer(call, '⚠️ 参数错误', True)
+    xc = xserver_goods.xs_config(sid)
+    back = ikb([[('🔙 返回体验服', f'xs:h:{sid_hex}')]])
+    if xc is None:
+        return await callAnswer(call, '⚠️ 这台体验服暂未开放', True)
+    products = sql_pay.list_buyable_xs_products(sid, xserver_goods.has_xs_account(sid, call.from_user.id))
+    await callAnswer(call, f'💳 购买 {xc.name}')
+    if not products:
+        return await editMessage(call, f'🛒 {xc.name} 暂时没有可购买的商品。', back)
+    text = f"🧪 **购买 {xc.name}**\n\n" + "\n".join(_product_line(p) for p in products)
+    if xserver_goods.reopen_blocked(sid, call.from_user.id):
+        text += f"\n\n{xserver_goods.REOPEN_WARNING}"
+    rows = [[(f'{p.name} · {p.price} 元', f'pay:p:{p.id}')] for p in products]
+    rows.append([('🔙 返回体验服', f'xs:h:{sid_hex}')])
+    await editMessage(call, fit(text + "\n\n请选择商品："), ikb(rows))
 
 
 @bot.on_callback_query(filters.regex(r'^pay:p:\d+$') & user_in_group_on_filter)
@@ -91,8 +124,15 @@ async def pay_product(_, call):
     if not types:
         return await callAnswer(call, '暂时没有可用的支付方式。', True)
     await callAnswer(call, product.name)
-    text = (f"🧾 **确认商品**\n\n{_product_line(product)}\n· 类型 | {KIND_NAMES.get(product.kind, product.kind)}\n\n"
-            f"请选择支付方式（订单 {pay.order_expire_minutes} 分钟内有效）：")
+    xs_line = ""
+    if product.is_xserver:
+        xc = xserver_goods.xs_config(product.server_id)
+        xs_line = f"· 体验服 | {xc.name if xc else product.server_id}\n"
+        if xserver_goods.reopen_blocked(product.server_id, call.from_user.id):
+            # 不拦下单：资格随时可以买，只是这台服设了每人一次、你又开过，买了也开不了号
+            xs_line += f"\n{xserver_goods.REOPEN_WARNING}\n"
+    text = (f"🧾 **确认商品**\n\n{_product_line(product)}\n· 类型 | {KIND_NAMES.get(product.kind, product.kind)}\n"
+            f"{xs_line}\n请选择支付方式（订单 {pay.order_expire_minutes} 分钟内有效）：")
     rows = [[(f'{PAY_TYPE_NAMES[t]}', f'pay:t:{product_id}:{t}') for t in types], [('🔙 返回', 'pay:buy')]]
     await editMessage(call, fit(text), ikb(rows))
 

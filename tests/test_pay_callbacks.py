@@ -16,7 +16,7 @@ PAY_DATA = [
     "payp:e:3:stock", "payp:e:3:limit", "payp:e:3:sort", "payp:e:3:desc", "payp:tg:3", "payp:del:3",
     "payp:delok:3", "paycfg:m", "paycfg:st", "paycfg:exp", "paycfg:pt:alipay", "paycfg:pt:wxpay",
     "payo:m", "payo:l:all:1", "payo:l:paid:2", "payo:l:fulfilled:1", "payo:l:cancelled:1", "payo:l:expired:1",
-    "payo:l:failed:1", "payo:l:pending:1", "payo:man:1", "payo:man:12", "payo:q", f"payo:v:{NO}", f"payo:gq:{NO}", f"payo:rt:{NO}",
+    "payo:l:failed:1", "payo:l:pending:1", "payo:man:1", "payo:man:12", "pay:xs:74657374", "payp:e:3:xsid", "payo:q", f"payo:v:{NO}", f"payo:gq:{NO}", f"payo:rt:{NO}",
     f"payo:cl:{NO}", f"payo:clok:{NO}", f"payo:mp:{NO}", f"payo:mpok:{NO}",
 ]
 PAY_MODULES = {"pay_panel.py", "pay_product_panel.py", "pay_admin_panel.py"}

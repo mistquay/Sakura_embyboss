@@ -70,6 +70,16 @@ def _pool_of(main) -> str:
     return POOL_MAIN if (main is not None and main.embyid) else POOL_OPEN
 
 
+def _buy_visible(main) -> bool:
+    """付费开关打开、主服记录存在且没被禁用时显示「💳 购买」（具体能买哪些商品点进去再判断）。"""
+    try:
+        from bot.payments.service import buy_visible
+        return buy_visible(main)
+    except Exception as e:  # 付费模块不可用不能影响体验服面板
+        LOGGER.warning(f'【xserver】购买按钮判断失败: {type(e).__name__}')
+        return False
+
+
 def xserver_available() -> bool:
     """是否存在启用的扩展服务器（面板按钮注入判定）"""
     return bool(enabled_servers())
@@ -84,13 +94,15 @@ def _eligibility(xc: Xserver, main, a):
     :return: (kind, cost) kind ∈ free|grant|points|none
     """
     ch = xc.channels
+    # 手里有开号资格（兑换码 / 管理员发放 / 付费购买）时优先用资格：有效期 = 资格天数。
+    # 以前主服用户会先命中「免费」通道，拿默认天数且资格被清零。
+    if a is not None and int(a.us or 0) > 0:
+        return 'grant', 0
     if main is not None and main.embyid:
         if ch.whitelist and main.lv == 'a':
             return 'free', 0
         if ch.main_user:
             return 'free', 0
-    if a is not None and int(a.us or 0) > 0:
-        return 'grant', 0
     if ch.points and main is not None:
         return 'points', ch.points_cost
     return 'none', 0
@@ -136,7 +148,7 @@ def _offer_text(xc: Xserver, kind: str, cost: int, balance: int, account) -> str
         f'· 开通方式 | {method}',
         '· 到期处理 | 自动删除账号并回收名额',
     ]
-    if kind != 'grant' and not xc.allow_reopen:
+    if not xc.allow_reopen:
         lines.append('· 体验规则 | 每人一次，注销或到期后不能自行复开')
     return '\n'.join(lines)
 
@@ -233,7 +245,7 @@ async def xs_home_show(_, call, sid: str, answer: bool = True):
         if a.lv != 'b':
             buttons.append([('⚠️ 账号已被管理员封印', f'xs:h:{_enc(sid)}')])
     elif kind != 'none':
-        reopen_locked = (kind != 'grant' and not xc.allow_reopen
+        reopen_locked = (not xc.allow_reopen
                          and xhist_has_opened(sid, tg))
         if reopen_locked:
             buttons.append([('🚫 你已体验过一次，名额留给别人', f'xs:h:{_enc(sid)}')])
@@ -252,6 +264,8 @@ async def xs_home_show(_, call, sid: str, answer: bool = True):
     grant_days = int(a.us or 0) if (a and not a.embyid) else 0
     if grant_days:
         buttons.append([(f'🎫 持有开号资格 {grant_days} 天', f'xs:h:{_enc(sid)}')])
+    if _buy_visible(main):
+        buttons.append([('💳 购买', f'pay:xs:{_enc(sid)}')])
     buttons.append([('🔙 返回', 'members')])
     await editMessage(call, text, buttons=ikb(buttons))
 
@@ -358,9 +372,9 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
     if kind == 'points' and balance_before < cost:
         return False, f'💦 {sakura_b}不足，开号需要 {cost}{sakura_b}，当前 {balance_before}'
 
-    # 复开限制：默认一人一次（防脚本蹲坑回收后再抢）；grant 通道豁免，
-    # 管理员直发资格即定向放行回锅用户
-    if kind != 'grant' and not xc.allow_reopen and xhist_has_opened(sid, tg):
+    # 复开限制：服务器设了「每人一次」时，开过号的人不能再开，用资格（兑换码 / 管理员发放 / 付费购买）也一样。
+    # 资格本身随时可以兑换或购买，只是在这台服开不了号。
+    if not xc.allow_reopen and xhist_has_opened(sid, tg):
         return False, ('🚫 体验服账号**每人只限体验一次**，你的历史体验已结束，\n'
                        '名额请留给其他小伙伴。如需再次体验请联系管理员。')
 
@@ -475,7 +489,7 @@ async def xs_quick(_, call):
         return await callAnswer(call, '🚫 当前未开放开号资格', True)
     if kind == 'points' and balance < cost:
         return await callAnswer(call, f'💦 {sakura_b}不足，需要 {cost}，当前 {balance}', True)
-    if kind != 'grant' and not xc.allow_reopen and xhist_has_opened(sid, tg):
+    if not xc.allow_reopen and xhist_has_opened(sid, tg):
         return await callAnswer(call, '🚫 你已体验过一次，无法自行复开', True)
 
     want_name = f"{xc.name_prefix}{main.name}"

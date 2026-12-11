@@ -84,6 +84,7 @@ def create_order(tg: int, product_id: int, action: str) -> Tuple[str, Optional[P
                 order = PayOrder(
                     out_trade_no=gen_out_trade_no(), tg=tg, product_id=product.id, product_name=product.name,
                     product_kind=product.kind, action=action, days=product.days, amount=product.price,
+                    server_id=product.server_id,
                     status=STATUS_PENDING, stock_reserved=1 if stock == sql_pay.STOCK_RESERVED else 0,
                     created_at=datetime.now(), fulfill_attempts=0,
                 )

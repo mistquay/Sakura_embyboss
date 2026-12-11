@@ -154,6 +154,8 @@ class EligibilityTests(unittest.TestCase):
         self.assertEqual(xp._eligibility(xc, main_none, None), ('points', 100))
         self.assertEqual(xp._eligibility(xc, None, None), ('none', 0))
         self.assertEqual(xp._eligibility(xc, main_none, grant), ('grant', 0))
+        # 主服用户持有资格时资格优先，不再被免费通道吞掉
+        self.assertEqual(xp._eligibility(xc, main_ok, grant), ('grant', 0))
 
         xc.channels.main_user = False
         xc.channels.whitelist = True
@@ -1004,17 +1006,42 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(sx.xquota_get("test").used_open, 1)
         self.assertIsNotNone(sx.xacc_get("test", 1002))
 
-    def test_grant_channel_exempt_from_lock(self):
-        """管理员给回锅用户直发资格 → 绕过复开限制（定向放行），有效期=资格天数"""
+    def test_grant_does_not_bypass_once_limit(self):
+        """服务器设了「每人一次」：开过号的人即使持有资格（兑换 / 发放 / 购买）也不能再开，资格保留不消耗"""
         setup_server(allow_reopen=False)
-        svc = self._open_then_expire(1003, "grace")
+        self._open_then_expire(1003, "grace")
         sx.xacc_grant("test", 1003, 7)
         ok, out = open_account(FakeCall(1003), "test", "t_grace2", None, "1", copied=False)
-        self.assertTrue(ok, out)
-        self.assertEqual(svc.calls[-1][2], 7)  # days 用资格天数
+        self.assertFalse(ok)
+        self.assertIn("只限体验一次", out)
         a = sx.xacc_get("test", 1003)
-        self.assertIsNotNone(a.embyid)
-        self.assertEqual(int(a.us), 0)
+        self.assertIsNone(a.embyid)
+        self.assertEqual(int(a.us), 7)
+        self.assertEqual(sx.xquota_get("test").used_open, 0)
+
+    def test_grant_reopens_when_reopen_allowed(self):
+        """没设「每人一次」的服：持资格照常再开，有效期=资格天数"""
+        setup_server(allow_reopen=True)
+        svc = self._open_then_expire(1004, "henry")
+        sx.xacc_grant("test", 1004, 7)
+        ok, out = open_account(FakeCall(1004), "test", "t_henry2", None, "1", copied=False)
+        self.assertTrue(ok, out)
+        self.assertEqual(svc.calls[-1][2], 7)
+        self.assertEqual(int(sx.xacc_get("test", 1004).us), 0)
+
+    def test_main_user_with_grant_uses_grant_days(self):
+        """主服用户持有资格时优先用资格（以前会先命中免费通道，拿默认天数并清零资格）"""
+        setup_server(allow_reopen=False)
+        add_main(1005, name="ivy", embyid="MID-1005")
+        sx.xacc_grant("test", 1005, 45)
+        svc = FakeService()
+        patch_service(svc)
+        ok, out = open_account(FakeCall(1005), "test", "t_ivy", None, "1", copied=False)
+        self.assertTrue(ok, out)
+        self.assertEqual(svc.calls[-1][2], 45)
+        self.assertIn("已使用 `45 天` 开号资格", out)
+        a = sx.xacc_get("test", 1005)
+        self.assertEqual((int(a.us), a.pool), (0, "main"))
 
     def test_history_survives_cascade_and_expiry(self):
         """级联/到期删除都不抹历史：一人一次的原则跨通道成立"""

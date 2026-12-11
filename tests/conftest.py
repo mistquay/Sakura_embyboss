@@ -68,6 +68,7 @@ def _install_stubs():
     bot.prefixes = ['/']
     bot.api = SimpleNamespace(status=True)
     bot.save_config = lambda: None
+    bot.config = SimpleNamespace(xservers=[])  # 体验服配置，用例里按需替换
     bot.bot = FakeTelegramClient()
     sys.modules["bot"] = bot
     # 面板模块所在的包用只带 __path__ 的桩，避免触发 bot/modules/panel/__init__.py 导入全部面板
@@ -111,7 +112,7 @@ def make_pay(**over):
 def db():
     """每个用例一套干净的 emby / pay_product / pay_order 表。"""
     from bot.sql_helper import Base, engine
-    from bot.sql_helper import sql_emby, sql_pay, sql_pay_order  # noqa: F401  注册模型
+    from bot.sql_helper import sql_emby, sql_pay, sql_pay_order, sql_xserver  # noqa: F401  注册模型
 
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)

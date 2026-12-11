@@ -13,7 +13,7 @@ from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.msg_utils import sendMessage
 from bot.sql_helper.sql_xserver import (xcode_get, xcode_redeem, xcode_restore,
                                         xcode_reg_used_by, xacc_get, xacc_update,
-                                        xacc_grant)
+                                        xacc_grant, xs_renew_ex)
 
 XREG_MARK = '-XREG_'
 XRNV_MARK = '-XRNV_'
@@ -84,9 +84,9 @@ async def xs_redeem_code(msg, code: str) -> bool:
                 await sendMessage(msg, f'🔔 你没有 `{server_id}` 的体验账号，'
                                        f'该续期码 {days} 天已转为**开号资格**。')
             else:
-                from datetime import datetime, timedelta
-                base = a.ex if (a.ex and a.ex > datetime.now() and a.lv == 'b') else datetime.now()
-                new_ex = base + timedelta(days=days)
+                from datetime import datetime
+                # 续期规则与付费体验服续期共用 sql_xserver.xs_renew_ex
+                new_ex = xs_renew_ex(a.ex, a.lv, days, datetime.now())
                 if not xacc_update(server_id, tg, ex=new_ex):
                     return await _credit_failed(msg, code, tg)
                 await sendMessage(msg, f'🎊 `{server_id}` 体验号已续期 {days} 天\n'

@@ -8,7 +8,7 @@ xserver（扩展服务器/体验服）数据层 —— 与原有 emby/emby2/Rcod
                     total_open/used_open（开放池），占用/回收均为单条原子SQL，杜绝超卖。
 - xserver_code:     体验服注册码（独立于 Rcode），前缀 XREG/XRNV 区分注册/续期。
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import Column, String, DateTime, Integer, BigInteger, or_
 
@@ -319,17 +319,51 @@ def xacc_delete(server_id: str, tg: int) -> bool:
             return False
 
 
+def xs_renew_ex(ex, lv, days: int, now: datetime) -> datetime:
+    """
+    体验服续期规则（续期码与付费续期共用）：没到期且状态正常的顺延；
+    已到期或被封印的从现在起算（不解封，解封由管理员 /xsext 处理）。
+    """
+    base = ex if (ex and ex > now and lv == 'b') else now
+    return base + timedelta(days=days)
+
+
+def xs_grant_in_session(session, server_id: str, tg: int, days: int) -> int:
+    """
+    在调用方事务里发放/累加开号资格（不提交），返回累加后的资格天数。
+    无行则建行（embyid 为空即待开号）；有行（含已开号）则累加，留作下次开号使用。
+    资格码兑换、管理员发放、付费购买共用这一条规则。
+    """
+    row = session.query(XserverAccount).filter(
+        XserverAccount.server_id == server_id,
+        XserverAccount.tg == tg).with_for_update().first()
+    if row is None:
+        session.add(XserverAccount(server_id=server_id, tg=tg, us=int(days), lv='d'))
+        return int(days)
+    row.us = int(row.us or 0) + int(days)
+    return row.us
+
+
+def xs_renew_in_session(session, server_id: str, tg: int, days: int, now: datetime = None):
+    """
+    在调用方事务里按续期码规则续期（不提交）。没有已开通的体验号时与续期码一样转为开号资格。
+    :return: ('renewed', 新到期时间) 或 ('granted', 累加后的资格天数)
+    """
+    now = now or datetime.now()
+    row = session.query(XserverAccount).filter(
+        XserverAccount.server_id == server_id,
+        XserverAccount.tg == tg).with_for_update().first()
+    if row is None or not row.embyid:
+        return 'granted', xs_grant_in_session(session, server_id, tg, days)
+    row.ex = xs_renew_ex(row.ex, row.lv, days, now)
+    return 'renewed', row.ex
+
+
 def xacc_grant(server_id: str, tg: int, days: int) -> bool:
     """发放/累加开号资格：无行则建行（embyid 为空即待开号），有行则累加天数"""
     with Session() as session:
         try:
-            row = session.query(XserverAccount).filter(
-                XserverAccount.server_id == server_id,
-                XserverAccount.tg == tg).first()
-            if row is None:
-                session.add(XserverAccount(server_id=server_id, tg=tg, us=int(days), lv='d'))
-            else:
-                row.us = int(row.us or 0) + int(days)
+            xs_grant_in_session(session, server_id, tg, days)
             session.commit()
             return True
         except Exception as e:

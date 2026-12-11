@@ -60,7 +60,7 @@ def main() -> int:
     cfg = alembic_config()
 
     command.upgrade(cfg, "head")
-    assert current_revision() == "20261210_05", current_revision()
+    assert current_revision() == "20261211_06", current_revision()
     assert {"pay_product", "pay_order"} <= tables(), tables()
     with engine.connect() as conn:
         create = conn.execute(text("SHOW CREATE TABLE pay_order")).fetchone()[1]
@@ -69,13 +69,20 @@ def main() -> int:
     print("autogenerate diffs on pay tables:", diffs or "none")
     print("upgrade head: OK ->", current_revision())
 
+    command.downgrade(cfg, "20261210_05")
+    cols = {c["name"] for c in inspect(engine).get_columns("pay_product")}
+    assert "server_id" not in cols and {"pay_product", "pay_order"} <= tables(), cols
+    print("downgrade to 20261210_05: OK, server_id dropped, pay tables kept")
+    command.upgrade(cfg, "head")
+    assert "server_id" in {c["name"] for c in inspect(engine).get_columns("pay_order")}
+
     command.downgrade(cfg, "20260830_04")
     assert current_revision() == "20260830_04", current_revision()
     assert not ({"pay_product", "pay_order"} & tables()), tables()
     print("downgrade to 20260830_04: OK, pay tables dropped")
 
     command.upgrade(cfg, "head")
-    assert current_revision() == "20261210_05"
+    assert current_revision() == "20261211_06"
     assert {"pay_product", "pay_order"} <= tables()
     print("re-upgrade head: OK")
     return 1 if diffs else 0

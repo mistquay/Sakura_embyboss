@@ -19,13 +19,25 @@ from bot.sql_helper import Base, Session
 KIND_REGISTER = "register"
 KIND_RENEW = "renew"
 KIND_ANY = "any"
-PRODUCT_KINDS = (KIND_REGISTER, KIND_RENEW, KIND_ANY)
-KIND_NAMES = {KIND_REGISTER: "注册", KIND_RENEW: "续期", KIND_ANY: "通用"}
+# 体验服商品：绑定一台体验服（server_id），付款后等于自动兑换一张体验服开号资格码 / 续期码
+KIND_XS_REGISTER = "xs_register"
+KIND_XS_RENEW = "xs_renew"
+KIND_XS_ANY = "xs_any"
+MAIN_KINDS = (KIND_REGISTER, KIND_RENEW, KIND_ANY)
+XS_KINDS = (KIND_XS_REGISTER, KIND_XS_RENEW, KIND_XS_ANY)
+PRODUCT_KINDS = MAIN_KINDS + XS_KINDS
+KIND_NAMES = {KIND_REGISTER: "注册", KIND_RENEW: "续期", KIND_ANY: "通用",
+              KIND_XS_REGISTER: "体验服注册", KIND_XS_RENEW: "体验服续期", KIND_XS_ANY: "体验服通用"}
+XS_DEFAULT_DESCRIPTION = "到期自动删除；主服被封或删号时体验号跟着处理"
 
 # 订单的开通动作（下单时按用户有没有账号确定）
 ACTION_REGISTER = "register"
 ACTION_RENEW = "renew"
-ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW)
+ACTION_XS_REGISTER = "xs_register"  # 发放体验服开号资格
+ACTION_XS_RENEW = "xs_renew"        # 体验服续期
+ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW, ACTION_XS_REGISTER, ACTION_XS_RENEW)
+ACTION_NAMES = {ACTION_REGISTER: "注册", ACTION_RENEW: "续期", ACTION_XS_REGISTER: "体验服开号资格",
+                ACTION_XS_RENEW: "体验服续期"}
 
 STATUS_PENDING = "pending"
 STATUS_PAID = "paid"
@@ -65,10 +77,15 @@ class PayProduct(Base):
     description = Column(String(255), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=True)
+    server_id = Column(String(50), nullable=True)  # 体验服商品绑定的体验服；主服商品为空
 
     @property
     def permanent(self) -> bool:
         return self.days is None
+
+    @property
+    def is_xserver(self) -> bool:
+        return self.kind in XS_KINDS
 
     def __repr__(self):
         return f"<PayProduct {self.id} {self.name!r} kind={self.kind} days={self.days} price={self.price}>"
@@ -112,6 +129,7 @@ class PayOrder(Base):
     manual_reason = Column(String(32), nullable=True)  # 非空 = 需人工处理，自动开通不再处理它
     operator_tg = Column(BigInteger, nullable=True)  # 手动补单 / 关单的操作人
     fulfill_note = Column(String(255), nullable=True)
+    server_id = Column(String(50), nullable=True)  # 体验服订单快照所属体验服
 
     @property
     def permanent(self) -> bool:
@@ -173,7 +191,29 @@ def parse_kind(value) -> str:
     for kind, name in KIND_NAMES.items():
         if text in (kind, name):
             return kind
-    raise ValueError("类型只能是 注册 / 续期 / 通用")
+    raise ValueError("类型只能是 注册 / 续期 / 通用 / 体验服注册 / 体验服续期 / 体验服通用")
+
+
+def clean_server_id(value) -> Optional[str]:
+    text = str(value or "").strip()
+    if text in ("", "-", "无"):
+        return None
+    if len(text) > 50:
+        raise ValueError("体验服编号最多 50 个字")
+    return text
+
+
+def validate_product(kind: str, days: Optional[int], server_id: Optional[str]) -> None:
+    """体验服商品必须绑定体验服、不能永久；主服商品不能绑定体验服。不合法抛 ValueError。"""
+    if kind not in PRODUCT_KINDS:
+        raise ValueError(f"未知商品类型: {kind!r}")
+    if kind in XS_KINDS:
+        if not server_id:
+            raise ValueError("体验服商品要填「体验服」（体验服编号）")
+        if days is None:
+            raise ValueError("体验服商品不能设为永久，请填天数")
+    elif server_id:
+        raise ValueError("主服商品不能填「体验服」")
 
 
 def clean_name(value) -> str:
@@ -202,13 +242,16 @@ def days_text(days: Optional[int]) -> str:
 
 def create_product(name: str, kind: str, days: Optional[int], price: Decimal, stock: Optional[int] = None,
                    per_user_limit: Optional[int] = None, sort: int = 0, description: Optional[str] = None,
-                   enabled: bool = False) -> Optional[PayProduct]:
-    if kind not in PRODUCT_KINDS:
-        raise ValueError(f"未知商品类型: {kind!r}")
+                   enabled: bool = False, server_id: Optional[str] = None) -> Optional[PayProduct]:
+    server_id = clean_server_id(server_id)
+    validate_product(kind, days, server_id)
+    description = clean_description(description)
+    if kind in XS_KINDS and description is None:
+        description = XS_DEFAULT_DESCRIPTION  # 体验服商品默认写明到期删除与跟随主服处理
     product = PayProduct(name=clean_name(name), kind=kind, days=days, price=parse_price(price), stock=stock,
                          per_user_limit=per_user_limit, sort=int(sort or 0),
-                         description=clean_description(description), enabled=1 if enabled else 0,
-                         created_at=datetime.now())
+                         description=description, enabled=1 if enabled else 0,
+                         created_at=datetime.now(), server_id=server_id)
     with Session() as session:
         try:
             session.add(product)
@@ -246,7 +289,26 @@ def list_buyable_products(action: str) -> List[PayProduct]:
                 .all())
 
 
-_EDITABLE = {"name", "kind", "days", "price", "stock", "per_user_limit", "sort", "description", "enabled"}
+def list_buyable_xs_products(server_id: str, has_xs_account: bool) -> List[PayProduct]:
+    """某台体验服上架中、类型匹配（没体验号：体验服注册/通用；有体验号：体验服续期/通用）、有库存的商品。"""
+    kinds = (KIND_XS_RENEW, KIND_XS_ANY) if has_xs_account else (KIND_XS_REGISTER, KIND_XS_ANY)
+    with Session() as session:
+        return (session.query(PayProduct)
+                .filter(PayProduct.enabled == 1, PayProduct.kind.in_(kinds), PayProduct.server_id == server_id)
+                .filter((PayProduct.stock.is_(None)) | (PayProduct.stock > 0))
+                .order_by(PayProduct.sort, PayProduct.id)
+                .all())
+
+
+_EDITABLE = {"name", "kind", "days", "price", "stock", "per_user_limit", "sort", "description", "enabled",
+             "server_id"}
+
+
+def validate_product_change(product: PayProduct, **values) -> None:
+    """改单个字段前，按改后的类型、时长、体验服整体校验（体验服商品不能永久、必须绑定体验服等）。"""
+    validate_product(values.get("kind", product.kind),
+                     values["days"] if "days" in values else product.days,
+                     values["server_id"] if "server_id" in values else product.server_id)
 
 
 def update_product(product_id: int, **values) -> bool:
