@@ -18,6 +18,11 @@ PAY_DATA = [
     "payo:m", "payo:l:all:1", "payo:l:paid:2", "payo:l:fulfilled:1", "payo:l:cancelled:1", "payo:l:expired:1",
     "payo:l:failed:1", "payo:l:pending:1", "payo:man:1", "payo:man:12", "pay:xs:74657374", "payp:e:3:xsid", "payo:q", f"payo:v:{NO}", f"payo:gq:{NO}", f"payo:rt:{NO}",
     f"payo:cl:{NO}", f"payo:clok:{NO}", f"payo:mp:{NO}", f"payo:mpok:{NO}",
+    # 商品向导
+    "payp:txt", "payp:w:a1b2c3:k:5", "payp:w:a1b2c3:s:0", "payp:w:a1b2c3:d:365", "payp:w:a1b2c3:d:p",
+    "payp:w:a1b2c3:p:6", "payp:w:a1b2c3:n:d", "payp:w:a1b2c3:q:5", "payp:w:a1b2c3:l:4", "payp:w:a1b2c3:o:4",
+    "payp:w:a1b2c3:x:d", "payp:w:a1b2c3:i:d", "payp:w:a1b2c3:e:k", "payp:w:a1b2c3:b", "payp:w:a1b2c3:c",
+    "payp:w:a1b2c3:v", "payp:w:a1b2c3:ok:1", "payp:w:a1b2c3:ok:0",
 ]
 PAY_MODULES = {"pay_panel.py", "pay_product_panel.py", "pay_admin_panel.py"}
 _REGEX_CALL = re.compile(r"filters\.regex\(\s*(r?f?)(['\"])(.*?)\2")

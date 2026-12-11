@@ -225,12 +225,12 @@ def test_continue_register_uses_create_dialog(ui, db, monkeypatch, fulfiller):
 
 def test_owner_product_management(ui, db):
     ui.replies.append("名称：联调测试\n类型：通用\n时长：1\n价格：0.01\n库存：5")
-    click(OWNER, "payp:new")
+    click(OWNER, "payp:txt")
     products = db.pay.list_products()
     assert len(products) == 1 and products[0].enabled == 0 and products[0].price == Decimal("0.01")
     pid = products[0].id
-    ui.replies.append("永久")
-    click(OWNER, f"payp:e:{pid}:days")
+    click(OWNER, f"payp:e:{pid}:days")  # 编辑也是按钮：点「♾️ 永久」直接保存
+    click(OWNER, next(c for c in ui.callbacks() if c.endswith(":d:p")))
     assert db.pay.get_product(pid).days is None
     click(OWNER, f"payp:tg:{pid}")
     assert db.pay.get_product(pid).enabled == 1

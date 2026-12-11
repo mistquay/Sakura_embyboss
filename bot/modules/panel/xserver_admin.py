@@ -10,7 +10,8 @@ xserver（体验服）管理面板 —— 全部走新表新文件，不触碰�
 - `!xsgr  <tg> <天数> [server_id]`   直接发放开号资格
 - `!xsext <用户名|tg> <天数> [server_id]`  续期（封印号顺延即解封）
 - `!xsrm  <用户名|tg> [server_id]`   删除账号并回收名额
-- `!xscrn <数量> <天数> [server_id]` 开续期码（资格码走面板按钮）
+- `!xscrn <数量> <天数> [server_id]` 开续期码（面板「🎫 注册码管理」里也有按钮）
+  以上命令不写 server_id 且有多台启用的体验服时，弹按钮按名称选服务器。
 
 回调前缀 `xsa:`，server_id 一律 hex 编码；名额类回调携带 pool 段（main|open）。
 """
@@ -35,6 +36,7 @@ from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_all, xacc_u
                                         xcode_unused_of, xcode_list, xcode_days_of, xquota_pool_used,
                                         xquota_pool_total, POOL_MAIN, POOL_OPEN)
 from bot.modules.panel.xserver_panel import _enc, _dec, _xc_of
+from bot.func_helper import xs_picker
 
 POOL_LABEL = {POOL_MAIN: '主服用户', POOL_OPEN: '开放池'}
 
@@ -57,13 +59,35 @@ def _resolve_sid(arg=None) -> str:
     return _default_sid()
 
 
-def _parse_sid_tail(command):
-    """`<主参数...> [server_id]`：末位是非数字且已配置的 server_id 则剥出"""
-    args = list(command[1:])
-    sid = None
-    if args and not args[-1].lstrip('-').isdigit() and _known_sid(args[-1]):
-        sid = args.pop()
-    return args, _resolve_sid(sid)
+async def _with_sid(msg, nargs: int, fn):
+    """命令写了 server_id 照旧；没写且有多台启用的体验服时，弹按钮按名称选（不再默默落到第一台）。"""
+    args, sid = xs_picker.split_sid_tail(msg.command[1:], [xc.id for xc in (config.xservers or [])])
+    servers = enabled_servers()
+    if len(args) == nargs and xs_picker.need_pick(sid, [xc.id for xc in servers]):
+        token = xs_picker.put(msg.from_user.id, [xc.id for xc in servers], (fn, msg, args))
+        rows = [[(f'🧪 {label}', f'xsa:pk:{token}:{i}')] for i, label in enumerate(xs_picker.labels(servers))]
+        rows.append([('❌ 取消', f'xsa:pk:{token}:x')])
+        return await sendMessage(msg, f'🧪 有 {len(servers)} 台体验服，`/{msg.command[0]}` 要操作哪一台？',
+                                 buttons=ikb(rows))
+    return await fn(msg, args, _resolve_sid(sid))
+
+
+@bot.on_callback_query(filters.regex(r'^xsa:pk:[0-9a-f]{8}:(\d+|x)$') & admins_on_filter)
+async def xs_pick_server_cb(_, call):
+    _, _, token, index = call.data.split(':')
+    got = xs_picker.take(token, call.from_user.id, index)
+    if got is None:
+        return await callAnswer(call, '⚠️ 已失效（10 分钟内有效，且只能由发命令的管理员选），请重新发送命令', True)
+    (fn, msg, args), sid = got
+    if sid is None:
+        await deleteMessage(msg)
+        return await deleteMessage(call)
+    await callAnswer(call, f'🧪 {sid}')
+    await fn(msg, args, sid)
+    try:
+        await call.message.delete()
+    except Exception:
+        pass
 
 
 def _to_key(raw: str):
@@ -430,17 +454,21 @@ async def _emit_codes(msg, sid: str, count: int, days: int, kind: str):
     return True
 
 
-@bot.on_callback_query(filters.regex('^xsa:cr:') & admins_on_filter)
+@bot.on_callback_query(filters.regex('^xsa:crn?:') & admins_on_filter)
 async def xs_create_code_ask(_, call):
+    renew = call.data.startswith('xsa:crn:')
     sid = _dec(call.data.split(':')[2])
-    if _xc_of(sid) is None:
+    xc = _xc_of(sid)
+    if xc is None:
         return await callAnswer(call, '⚠️ 服务器不存在', True)
-    msg = await ask_return(call,
-                           text='🎫 **【开体验服资格码】**\n\n'
-                                '请在2min内发送 `[数量][空格][天数]`，例：`3 30`\n'
-                                '· 用户兑换后获得 N 天开号资格（开号时有效期=资格天数）\n'
-                                '· 续期码请用命令 `/xscrn <数量> <天数> [server_id]`\n'
-                                '退出 /cancel', timer=120)
+    what = ('🔁 **【开体验服续期码 · {name}】**\n\n'
+            '请在2min内发送 `[数量][空格][天数]`，例：`3 30`\n'
+            '· 用户兑换后体验号到期时间 +N 天（没有体验号的人兑换会转成开号资格）\n'
+            if renew else
+            '🎫 **【开体验服资格码 · {name}】**\n\n'
+            '请在2min内发送 `[数量][空格][天数]`，例：`3 30`\n'
+            '· 用户兑换后获得 N 天开号资格（开号时有效期=资格天数）\n')
+    msg = await ask_return(call, text=what.format(name=xc.name) + '退出 /cancel', timer=120)
     if not msg:
         return
     if msg.text.strip() == '/cancel':
@@ -451,12 +479,15 @@ async def xs_create_code_ask(_, call):
         assert 1 <= count <= 50 and 1 <= days <= 3650
     except (ValueError, AssertionError):
         return await msg.reply('⚠️ 格式错误，正确如 `3 30`（数量1-50，天数1-3650）')
-    await _emit_codes(msg, sid, count, days, 'reg')
+    await _emit_codes(msg, sid, count, days, 'renew' if renew else 'reg')
 
 
 @bot.on_message(filters.command('xscrn', prefixes) & admins_on_filter & filters.private)
 async def xs_cmd_renew_code(_, msg):
-    args, sid = _parse_sid_tail(msg.command)
+    return await _with_sid(msg, 2, _xs_cmd_renew_code)
+
+
+async def _xs_cmd_renew_code(msg, args, sid):
     if len(args) != 2:
         return await _command_reply(msg, '用法：`/xscrn <数量> <天数> [server_id]`')
     try:
@@ -550,7 +581,8 @@ async def xs_admin_code_list(_, call):
     if nav:
         kb.append(nav)
     kb.append([('➕ 生成开号码', f'xsa:cr:{sid_hex}'),
-               ('🔙 主页', f'xsa:h:{sid_hex}')])
+               ('➕ 生成续期码', f'xsa:crn:{sid_hex}')])
+    kb.append([('🔙 主页', f'xsa:h:{sid_hex}')])
     await callAnswer(call, f'🎫 {kind_label} · {status_label} · {days_label}')
     await editMessage(call, '\n'.join(lines), buttons=ikb(kb))
 
@@ -559,7 +591,10 @@ async def xs_admin_code_list(_, call):
 
 @bot.on_message(filters.command('xsin', prefixes) & admins_on_filter)
 async def xs_admin_info(_, msg):
-    args, sid = _parse_sid_tail(msg.command)
+    return await _with_sid(msg, 1, _xs_admin_info)
+
+
+async def _xs_admin_info(msg, args, sid):
     if len(args) != 1:
         return await _command_reply(msg, '用法：`/xsin <tg|用户名> [server_id]`')
     if _xc_of(sid) is None:
@@ -586,7 +621,10 @@ async def xs_admin_info(_, msg):
 
 @bot.on_message(filters.command('xsgr', prefixes) & admins_on_filter & filters.private)
 async def xs_admin_grant(_, msg):
-    args, sid = _parse_sid_tail(msg.command)
+    return await _with_sid(msg, 2, _xs_admin_grant)
+
+
+async def _xs_admin_grant(msg, args, sid):
     if len(args) != 2:
         return await _command_reply(msg, '用法：`/xsgr <tg> <天数> [server_id]`')
     try:
@@ -611,7 +649,10 @@ async def xs_admin_grant(_, msg):
 
 @bot.on_message(filters.command('xsext', prefixes) & admins_on_filter & filters.private)
 async def xs_admin_extend(_, msg):
-    args, sid = _parse_sid_tail(msg.command)
+    return await _with_sid(msg, 2, _xs_admin_extend)
+
+
+async def _xs_admin_extend(msg, args, sid):
     if len(args) != 2:
         return await _command_reply(msg, '用法：`/xsext <用户名|tg> <天数> [server_id]`')
     try:
@@ -645,7 +686,10 @@ async def xs_admin_extend(_, msg):
 
 @bot.on_message(filters.command('xsrm', prefixes) & admins_on_filter & filters.private)
 async def xs_admin_remove(_, msg):
-    args, sid = _parse_sid_tail(msg.command)
+    return await _with_sid(msg, 1, _xs_admin_remove)
+
+
+async def _xs_admin_remove(msg, args, sid):
     if len(args) != 1:
         return await _command_reply(msg, '用法：`/xsrm <用户名|tg> [server_id]`')
     a = xacc_get_any(sid, _to_key(args[0]))

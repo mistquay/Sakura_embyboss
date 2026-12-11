@@ -220,10 +220,12 @@ def test_main_buy_menu_lists_xs_section(ui, db, xs):
 
 def test_owner_creates_xs_product_in_panel(ui, db, xs):
     ui.replies.append("名称：体验季卡\n类型：体验服通用\n时长：90\n价格：5\n体验服：test")
-    click(OWNER, "payp:new")
+    click(OWNER, "payp:txt")
     p = db.pay.list_products()[0]
     assert (p.kind, p.server_id, p.days) == ("xs_any", SID, 90)
     assert "到期自动删除" in p.description
-    ui.replies.append("永久")
     click(OWNER, f"payp:e:{p.id}:days")
+    cbs = ui.callbacks()
+    assert not any(c.endswith(":d:p") for c in cbs)  # 体验服商品没有「永久」按钮
+    click(OWNER, cbs[0].rsplit(":", 2)[0] + ":d:p")  # 伪造也拦得住
     assert "不能设为永久" in ui.last("edit")[1] and db.pay.get_product(p.id).days == 90
