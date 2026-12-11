@@ -379,3 +379,31 @@ def test_edit_xsid_on_main_product_refused(wiz, db):
 def test_text_form_still_available(wiz, db):
     click(OWNER, "payp:list")
     assert "payp:txt" in wiz.callbacks() and "payp:new" in wiz.callbacks()
+
+
+def test_edit_product_on_disabled_server(wiz, db, monkeypatch):
+    """绑定的体验服停用后：照样能改价 / 改类型，不会被悄悄换到别的体验服。"""
+    from bot.sql_helper import sql_pay
+    xs = servers(monkeypatch, ("old", "旧服", True), ("new", "新服", True))
+    p = sql_pay.create_product("旧服月卡", "xs_register", 30, Decimal("3"), enabled=True, server_id="old")
+    xs[0].enable = False
+    click(OWNER, f"payp:e:{p.id}:price")
+    w(wiz, "p:2")
+    assert "已保存" in text(wiz) and db.pay.get_product(p.id).price == Decimal("10.00")
+    click(OWNER, f"payp:e:{p.id}:kind")
+    w(wiz, "k:5")
+    q = db.pay.get_product(p.id)
+    assert (q.kind, q.server_id) == ("xs_any", "old")
+    click(OWNER, f"payp:e:{p.id}:xsid")  # 主动换服：只能选启用的
+    w(wiz, "s:0")
+    assert db.pay.get_product(p.id).server_id == "new"
+
+
+def test_edit_main_to_xs_adds_default_description_and_notice(wiz, db, monkeypatch):
+    servers(monkeypatch, ("a", "A服", True))
+    p = add_product(name="月卡", kind="any", days=30)
+    click(OWNER, f"payp:e:{p.id}:kind")
+    w(wiz, "k:3")
+    q = db.pay.get_product(p.id)
+    assert (q.kind, q.server_id) == ("xs_register", "a") and "到期自动删除" in q.description
+    assert "已自动选中「A服」" in text(wiz)

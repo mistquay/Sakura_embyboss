@@ -81,8 +81,18 @@ async def payp_view(_, call):
     await _show_detail(call, p)
 
 
+_text_form_waiting = set()  # 正在等「文本新增」表单的 owner；开向导时结束那个等待
+
+
 async def _listen(call, back: str):
-    txt = await callListen(call, 180, ikb([[('🔙 返回', back)]]))
+    from pyrogram.errors import ListenerStopped
+    _text_form_waiting.add(call.from_user.id)
+    try:
+        txt = await callListen(call, 180, ikb([[('🔙 返回', back)]]))
+    except ListenerStopped:
+        return None
+    finally:
+        _text_form_waiting.discard(call.from_user.id)
     if txt is False:
         return None
     await txt.delete()
@@ -285,6 +295,8 @@ async def _drop_old_draft(call):
     if old is not None and old.awaiting:
         old.awaiting = None
         await _stop_listen(call)
+    elif call.from_user.id in _text_form_waiting:
+        await _stop_listen(call)
 
 
 async def listen_text(call, timer: int):
@@ -361,7 +373,7 @@ async def _save_edit(call, d):
         wz.restore_draft(d)
         return await _show(call, d, "保存失败，请查看日志。")
     LOGGER.info(f"【商品管理】owner {call.from_user.id} 修改商品 #{d.product_id} {sorted(values)}")
-    await _leave(call, d, "✅ 已保存（已下的订单不受影响）")
+    await _leave(call, d, "✅ 已保存（已下的订单不受影响）" + (f"\n{d.notice}" if d.notice else ""))
 
 
 async def _create(call, d, enabled: bool):

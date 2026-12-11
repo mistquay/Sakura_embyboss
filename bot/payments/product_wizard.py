@@ -250,12 +250,14 @@ def advance(d: Draft, servers: list) -> str:
 def set_kind(d: Draft, kind: str, servers: list) -> None:
     if kind not in KIND_ORDER:
         raise ValueError("未知类型")
-    if kind in XS_KINDS and not servers:
+    # 编辑已有体验服商品时保留原来绑定的体验服（即使已停用），除非 owner 另选
+    keep = d.mode == "edit" and d.server_id is not None and d.server_id == d.origin.get("server_id")
+    if kind in XS_KINDS and not servers and not keep:
         raise ValueError("还没有启用的体验服，不能建体验服商品")
     d.kind = kind
     d.done.add("k")
     if kind in XS_KINDS:
-        if d.server_id not in [xc.id for xc in servers]:
+        if not keep and d.server_id not in [xc.id for xc in servers]:
             d.server_id = None
             d.done.discard("s")
         if d.days is None:
@@ -315,13 +317,14 @@ def values(d: Draft) -> Dict:
 
 
 def final_check(d: Draft) -> Dict:
-    """提交前整体校验，返回字段值。"""
+    """提交前整体校验，返回字段值。编辑时体验服没换就不要求它仍在启用（停用服上的商品照样能改价、改名）。"""
     v = values(d)
     if v["kind"] is None or v["price"] is None:
         raise ValueError("还有没填的项目")
     v["name"] = sql_pay.clean_name(v["name"])
     sql_pay.validate_product(v["kind"], v["days"], v["server_id"])
-    if v["server_id"]:
+    unchanged = d.mode == "edit" and v["server_id"] == d.origin.get("server_id")
+    if v["server_id"] and not unchanged:
         from bot.payments.xserver_goods import xs_config
         if xs_config(v["server_id"]) is None:
             raise ValueError(f"体验服「{server_label(v['server_id'])}」不存在或未启用")
@@ -331,4 +334,6 @@ def final_check(d: Draft) -> Dict:
 def changes(d: Draft) -> Dict:
     """编辑模式：和商品原值相比改了哪些字段。"""
     v = final_check(d)
+    if v["kind"] in XS_KINDS and d.origin.get("kind") not in XS_KINDS and v["description"] is None:
+        v["description"] = sql_pay.XS_DEFAULT_DESCRIPTION  # 主服商品改成体验服商品：补上默认说明
     return {k: val for k, val in v.items() if d.origin.get(k) != val}
