@@ -34,7 +34,7 @@ def _product_line(p) -> str:
     return f"· **{p.name}** | {term_text(p.kind, p.days)} | {p.price} 元{stock}{limit}{desc}"
 
 
-WHITELIST_HINT = "🌟 白名单：永久账号，不受到期和观看保号检测影响（离开群组仍会删号）。"
+WHITELIST_HINT = "🌟 白名单：永久账号，不受到期和观看保号检测影响。"
 
 
 REJECT_MSG_LIMIT = 100

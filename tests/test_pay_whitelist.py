@@ -103,12 +103,24 @@ def test_already_whitelist_click_shows_alert(ui, db, pay):
     assert not [e for e in ui.events if e[0] == "edit"]  # 没进到选支付方式
 
 
+def test_whitelist_confirm_page_hint_has_no_leave_group_text(ui, db, pay):
+    add_user(USER, embyid="e500", lv="b", ex=datetime.now() + timedelta(days=3))
+    p = wl_product()
+    click(USER, f"pay:p:{p.id}")
+    page = ui.last("edit")[1]
+    assert "请选择支付方式" in page
+    assert "🌟 白名单：永久账号，不受到期和观看保号检测影响。" in page
+    assert "离开群组" not in page and "删号" not in page
+
+
 def test_buy_menu_shows_whitelist_for_both(ui, db, pay):
     wl_product()
     add_user(USER)  # 没号
     click(USER, "pay:buy")
     page = ui.last("edit")[1]
-    assert "白名单（永久）" in page and "离开群组仍会删号" in page
+    assert "白名单（永久）" in page
+    assert "🌟 白名单：永久账号，不受到期和观看保号检测影响。" in page
+    assert "离开群组" not in page and "删号" not in page
 
 
 # ---------- 有号：直接升白名单 ----------
@@ -124,7 +136,10 @@ def test_has_account_upgrades_to_whitelist_keeps_ex(db, pay, gateway, fulfiller,
     user = get_user(610)
     assert user.lv == "a" and abs((user.ex - ex).total_seconds()) < 1  # 与 /prouser 一致：不动到期时间
     assert fulfiller == []  # 不动 Emby 策略
-    assert any("白名单已开通" in t for tg, t, _ in messages if tg == 610)
+    done = [t for tg, t, _ in messages if tg == 610 and "白名单已开通" in t]
+    assert len(done) == 1
+    assert "白名单账号不受到期检测和观看保号（活跃度）检测影响。" in done[0]
+    assert "离开群组" not in done[0] and "删号" not in done[0]
     assert len(group_messages) == 1
     assert "恭喜 [用户610](tg://user?id=610) 今日晋升" in group_messages[0] and "白名单" in group_messages[0]
     assert_no_pay_info(group_messages, o)

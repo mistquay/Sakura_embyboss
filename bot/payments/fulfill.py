@@ -172,7 +172,7 @@ def _whitelist_tx(out_trade_no: str) -> Tuple[str, Optional[str]]:
             return "error", None
 
 
-WHITELIST_NOTE = "白名单账号不受到期检测和观看保号（活跃度）检测影响；离开群组仍会按原规则删号。"
+WHITELIST_NOTE = "白名单账号不受到期检测和观看保号（活跃度）检测影响。"
 
 
 def whitelist_done_text(order: PayOrder) -> str:
