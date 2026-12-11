@@ -92,4 +92,6 @@ async def fulfill_xserver(order: PayOrder) -> str:
         if effect == "granted" else None
     await service.send_user_message(order.tg, done_text(order, effect, value), buttons,
                                     what=f"体验服开通 {log_safe(no)}")
+    from bot.payments import group_notice
+    await group_notice.announce_xs(order.tg, _server_name(order.server_id), effect, order.days)
     return service.FULFILL_DONE

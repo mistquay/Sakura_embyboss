@@ -19,7 +19,7 @@ from bot.payments.qr_messages import PAY_TYPE_NAMES
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay, sql_pay_order
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
-from bot.sql_helper.sql_pay import ACTION_REGISTER, ACTION_RENEW, KIND_NAMES, STATUS_PAID, days_text
+from bot.sql_helper.sql_pay import ACTION_REGISTER, ACTION_RENEW, KIND_NAMES, KIND_WHITELIST, STATUS_PAID, term_text
 
 
 def _back_button(has_account: bool):
@@ -31,7 +31,10 @@ def _product_line(p) -> str:
     stock = "" if p.stock is None else f"，剩余 {p.stock}"
     limit = "" if p.per_user_limit is None else f"，每人限购 {p.per_user_limit}"
     desc = f"\n   __{short(p.description, 60)}__" if p.description else ""
-    return f"· **{p.name}** | {days_text(p.days)} | {p.price} 元{stock}{limit}{desc}"
+    return f"· **{p.name}** | {term_text(p.kind, p.days)} | {p.price} 元{stock}{limit}{desc}"
+
+
+WHITELIST_HINT = "🌟 白名单：永久账号，不受到期和观看保号检测影响（离开群组仍会删号）。"
 
 
 REJECT_MSG_LIMIT = 100
@@ -90,7 +93,14 @@ async def pay_menu(_, call):
     parts, rows = [], []
     if products:
         title = '购买续期（时长按续期码规则叠加）' if has_account else '购买注册（付款后创建账户）'
-        parts.append(f"🛒 **{title}**\n" + "\n".join(_product_line(p) for p in products))
+        if any(p.kind == KIND_WHITELIST for p in products):
+            title = '购买续期 / 白名单（续期按续期码规则叠加）' if has_account else '购买注册 / 白名单（付款后创建账户）'
+        block = f"🛒 **{title}**\n" + "\n".join(_product_line(p) for p in products)
+        if any(p.kind == KIND_WHITELIST for p in products):
+            block += f"\n\n{WHITELIST_HINT}"
+            if user.lv == 'a':
+                block += "\n你已经是白名单用户，无需购买白名单。"
+        parts.append(block)
         rows += [[(f'{p.name} · {p.price} 元', f'pay:p:{p.id}')] for p in products]
     for xc, xs_products in xs_sections:
         parts.append(f"🧪 **{xc.name}**\n" + "\n".join(_product_line(p) for p in xs_products))
@@ -150,7 +160,7 @@ async def pay_product(_, call):
             # 不拦下单：资格随时可以买，只是这台服设了每人一次、你又开过，买了也开不了号
             xs_line += f"\n{xserver_goods.REOPEN_WARNING}\n"
     text = (f"🧾 **确认商品**\n\n{_product_line(product)}\n· 类型 | {KIND_NAMES.get(product.kind, product.kind)}\n"
-            f"{xs_line}\n请选择支付方式（订单 {pay.order_expire_minutes} 分钟内有效）：")
+            f"{xs_line}{WHITELIST_HINT + chr(10) if product.kind == KIND_WHITELIST else ''}\n请选择支付方式（订单 {pay.order_expire_minutes} 分钟内有效）：")
     rows = [[(f'{PAY_TYPE_NAMES[t]}', f'pay:t:{product_id}:{t}') for t in types], [('🔙 返回', 'pay:buy')]]
     await editMessage(call, fit(text), ikb(rows))
 

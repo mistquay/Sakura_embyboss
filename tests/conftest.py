@@ -150,6 +150,25 @@ def messages():
 
 
 @pytest.fixture(autouse=True)
+def group_messages():
+    """群提示换成记录文字的假函数；取 TG 名字换成固定的「用户<tg>」。"""
+    from bot.payments import group_notice, service
+    sent = []
+
+    async def fake_group(text):
+        sent.append(text)
+
+    async def fake_name(tg):
+        return f"用户{tg}"
+
+    old = service.set_group_messenger(fake_group)
+    old_name = group_notice.set_name_resolver(fake_name)
+    yield sent
+    service.set_group_messenger(old)
+    group_notice.set_name_resolver(old_name)
+
+
+@pytest.fixture(autouse=True)
 def retired():
     """二维码清理换成记录 (订单号, 原因) 的假函数。"""
     from bot.payments import service

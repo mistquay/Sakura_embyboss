@@ -14,6 +14,7 @@ FORM_TEMPLATE = ("名称：月卡\n"
                  "体验服：-")
 
 FORM_HELP = ("· 类型：注册（没号的人买）/ 续期（有号的人买）/ 通用（没号开号、有号续期）\n"
+             "  白名单：永久白名单（有号直接升白名单，没号开号后即白名单），时长写「永久」或不写\n"
              "  体验服注册 / 体验服续期 / 体验服通用：同上，作用在下面「体验服」填的那台体验服\n"
              "· 时长：天数，或写「永久」（到期时间设为 2099 年，没有别的特殊待遇；体验服商品不能永久）\n"
              "· 体验服：体验服编号（config.json 里 xservers 的 id），只有体验服商品填，主服商品写「-」\n"
@@ -75,7 +76,9 @@ def parse_product_form(text: str) -> Dict:
         if field is None:
             raise ValueError(f"不认识的项目：{key.strip()}")
         values[field] = parse_field(field, value.strip())
-    # days 合法值可能是 None（永久），所以按「有没有这个键」判断是否填写
+    # days 合法值可能是 None（永久），所以按「有没有这个键」判断是否填写；白名单商品没有时长，可以不写
+    if values.get("kind") == sql_pay.KIND_WHITELIST:
+        values.setdefault("days", None)
     missing = [name for name in ("名称", "类型", "时长", "价格") if _FIELD_ALIASES[name] not in values]
     if missing:
         raise ValueError(f"缺少：{'、'.join(missing)}")

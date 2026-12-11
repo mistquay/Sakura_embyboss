@@ -1,0 +1,349 @@
+"""
+白名单商品与付费开通后的群提示。
+
+白名单：等同管理员给白名单（只改 lv='a'，不动到期时间）；有号直接升、没号走付费开号后即白名单（到期写 2099）；
+已是白名单下单前拦住；付款后账号变化转人工；向导里按钮选类型、不用选时长。
+群提示：注册 / 续期 / 白名单 / 体验服各发一条，不带金额、订单号、支付方式；只在订单完成那一次发；发送失败不影响开通。
+"""
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from bot.func_helper.renew_rule import PERMANENT_EX
+from bot.payments import fulfill, group_notice, reconcile, service
+from bot.sql_helper import sql_pay
+from conftest import ROOT, add_product, add_user, get_user, run
+from test_pay_panels import OWNER, USER, click, ui  # noqa: F401  复用面板分发与假 UI
+from test_pay_wizard import has, nonce, text, w, wiz  # noqa: F401
+
+WL = "whitelist"
+
+
+def wl_product(**kw):
+    return sql_pay.create_product(kw.pop("name", "白名单"), WL, None, Decimal(kw.pop("price", "88.00")),
+                                  enabled=True, **kw)
+
+
+def pay_order(o):
+    return run(service.handle_paid(o.out_trade_no, "T1", str(o.amount), "alipay", {}, service.SOURCE_NOTIFY))
+
+
+def assert_no_pay_info(texts, order):
+    for t in texts:
+        assert order.out_trade_no not in t and str(order.amount) not in t and "元" not in t
+        assert "支付宝" not in t and "alipay" not in t and "订单" not in t
+
+
+# ---------- 商品类型与校验 ----------
+
+def test_whitelist_kind_validation_and_listing(db):
+    p = wl_product()
+    assert (p.kind, p.days, p.server_id) == (WL, None, None)
+    assert sql_pay.KIND_NAMES[WL] == "白名单" and sql_pay.term_text(WL, None) == "白名单（永久）"
+    with pytest.raises(ValueError):
+        sql_pay.create_product("白名单月卡", WL, 30, Decimal("1"))  # 白名单没有时长
+    with pytest.raises(ValueError):
+        sql_pay.create_product("白名单", WL, None, Decimal("1"), server_id="test")
+    assert sql_pay.parse_kind("白名单") == WL
+    # 有号、没号的购买列表里都能看到
+    assert p.id in [x.id for x in sql_pay.list_buyable_products(sql_pay.ACTION_REGISTER)]
+    assert p.id in [x.id for x in sql_pay.list_buyable_products(sql_pay.ACTION_RENEW)]
+    assert service.resolve_action(WL, True) == sql_pay.ACTION_WHITELIST
+    assert service.resolve_action(WL, False) == sql_pay.ACTION_REGISTER
+
+
+def test_text_form_whitelist_without_duration():
+    from bot.payments.product_form import parse_product_form
+    values = parse_product_form("名称：永久白名单\n类型：白名单\n价格：99")
+    assert values["kind"] == WL and values["days"] is None
+    assert parse_product_form("名称：白\n类型：白名单\n时长：永久\n价格：1")["days"] is None
+    with pytest.raises(ValueError):
+        parse_product_form("名称：白\n类型：白名单\n时长：30\n价格：1")
+
+
+# ---------- 下单前检查 ----------
+
+def test_already_whitelist_refused_before_payment(db, pay, gateway):
+    add_user(600, embyid="e600", lv="a", ex=datetime.now() + timedelta(days=3))
+    p = wl_product()
+    with pytest.raises(service.OrderRefused) as e:
+        run(service.start_order(600, p.id, "alipay", gateway=gateway))
+    assert "已经是白名单" in str(e.value)
+    assert gateway.created == [] and db.order.get_user_orders(600) == []
+
+
+def test_disabled_user_cannot_buy_whitelist(db, pay, gateway):
+    add_user(601, embyid="e601", lv="c", ex=datetime.now())
+    with pytest.raises(service.OrderRefused):
+        run(service.start_order(601, wl_product().id, "alipay", gateway=gateway))
+
+
+def test_already_whitelist_click_shows_alert(ui, db, pay):
+    add_user(USER, embyid="e500", lv="a", ex=datetime.now())
+    p = wl_product()
+    click(USER, f"pay:p:{p.id}")
+    assert "已经是白名单" in ui.last("answer")[1]
+    assert not [e for e in ui.events if e[0] == "edit"]  # 没进到选支付方式
+
+
+def test_buy_menu_shows_whitelist_for_both(ui, db, pay):
+    wl_product()
+    add_user(USER)  # 没号
+    click(USER, "pay:buy")
+    page = ui.last("edit")[1]
+    assert "白名单（永久）" in page and "离开群组仍会删号" in page
+
+
+# ---------- 有号：直接升白名单 ----------
+
+def test_has_account_upgrades_to_whitelist_keeps_ex(db, pay, gateway, fulfiller, messages, group_messages):
+    ex = datetime.now() + timedelta(days=5)
+    add_user(610, embyid="e610", lv="b", ex=ex)
+    o = run(service.start_order(610, wl_product().id, "alipay", gateway=gateway)).order
+    assert o.action == sql_pay.ACTION_WHITELIST and o.days is None
+    assert pay_order(o) == service.RESULT_PAID
+    got = db.order.get_order(o.out_trade_no)
+    assert got.status == "fulfilled" and "whitelist lv b -> a" in got.fulfill_note
+    user = get_user(610)
+    assert user.lv == "a" and abs((user.ex - ex).total_seconds()) < 1  # 与 /prouser 一致：不动到期时间
+    assert fulfiller == []  # 不动 Emby 策略
+    assert any("白名单已开通" in t for tg, t, _ in messages if tg == 610)
+    assert len(group_messages) == 1
+    assert "恭喜 [用户610](tg://user?id=610) 今日晋升" in group_messages[0] and "白名单" in group_messages[0]
+    assert_no_pay_info(group_messages, o)
+
+
+def test_whitelist_notice_sent_once_on_duplicates(db, pay, gateway, fulfiller, group_messages):
+    add_user(611, embyid="e611", lv="b", ex=datetime.now())
+    o = run(service.start_order(611, wl_product().id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    assert pay_order(o) == service.RESULT_DUPLICATE
+    gateway.set_paid(o.out_trade_no, str(o.amount))
+    run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=5)))
+    run(service.retry_fulfill(o.out_trade_no))
+    assert len(group_messages) == 1
+
+
+def test_group_send_failure_does_not_block_fulfil(db, pay, gateway, fulfiller, messages):
+    async def broken(text):
+        raise RuntimeError("CHAT_WRITE_FORBIDDEN")
+
+    old = service.set_group_messenger(broken)
+    try:
+        add_user(612, embyid="e612", lv="b", ex=datetime.now())
+        o = run(service.start_order(612, wl_product().id, "alipay", gateway=gateway)).order
+        assert pay_order(o) == service.RESULT_PAID
+    finally:
+        service.set_group_messenger(old)
+    assert db.order.get_order(o.out_trade_no).status == "fulfilled" and get_user(612).lv == "a"
+    assert any("白名单已开通" in t for tg, t, _ in messages if tg == 612)
+
+
+def test_default_group_messenger_without_group_only_logs(monkeypatch):
+    import bot
+    monkeypatch.setattr(bot, "group", [])
+    old = service.set_group_messenger(service._default_group_messenger)
+    try:
+        assert run(service.send_group_message("x", what="test")) is False
+    finally:
+        service.set_group_messenger(old)
+
+
+def test_name_lookup_failure_falls_back_to_tg_id(group_messages):
+    async def boom(tg):
+        raise RuntimeError("PEER_ID_INVALID")
+
+    old = group_notice.set_name_resolver(boom)
+    try:
+        assert run(group_notice.announce_register(613)) is True
+    finally:
+        group_notice.set_name_resolver(old)
+    assert group_messages == ["· 🎟️ 购买注册 - [613](tg://user?id=613) [613] 已开通账户"]
+
+
+@pytest.mark.parametrize("change, reason", [
+    (dict(lv="a"), "already_wl"),
+    (dict(lv="c"), "disabled"),
+    (dict(embyid=None, lv="d"), "no_account"),
+])
+def test_account_changed_after_order_goes_manual(db, pay, gateway, fulfiller, messages, group_messages, change,
+                                                 reason):
+    add_user(620, embyid="e620", lv="b", ex=datetime.now())
+    o = run(service.start_order(620, wl_product().id, "alipay", gateway=gateway)).order
+    db.emby.sql_update_emby(db.emby.Emby.tg == 620, **change)
+    pay_order(o)
+    got = db.order.get_order(o.out_trade_no)
+    assert (got.status, got.manual_reason) == ("paid", reason)
+    assert get_user(620).lv == change["lv"]
+    assert any("人工" in t for tg, t, _ in messages if tg == 620)
+    assert group_messages == []
+
+
+# ---------- 没号：付费开号后即白名单 ----------
+
+def test_no_account_registers_as_whitelist(db, pay, gateway, fulfiller, messages, group_messages):
+    add_user(630)
+    o = run(service.start_order(630, wl_product().id, "alipay", gateway=gateway)).order
+    assert o.action == sql_pay.ACTION_REGISTER and o.product_kind == WL
+    pay_order(o)
+    got = db.order.get_order(o.out_trade_no)
+    assert got.status == "paid"  # 等用户走「创建账户」
+    prompt = [(t, b) for tg, t, b in messages if tg == 630 and "创建账户" in t]
+    assert prompt and "白名单订单已付款" in prompt[0][0] and "直接就是白名单" in prompt[0][0]
+    assert prompt[0][1].inline_keyboard[0][0].callback_data == f"pay:go:{o.out_trade_no}"
+    assert fulfill.awaiting_register_order(630).out_trade_no == o.out_trade_no
+    assert group_messages == []  # 还没开号，不发
+    ok, reason, ex_final = fulfill.complete_paid_register(o.out_trade_no, 630, "e630", "n630", "p", "1234",
+                                                          datetime.now() + timedelta(days=1))
+    assert ok and ex_final == PERMANENT_EX
+    user = get_user(630)
+    assert (user.lv, user.embyid, user.ex) == ("a", "e630", PERMANENT_EX)
+    assert db.order.get_order(o.out_trade_no).status == "fulfilled"
+    run(fulfill.announce_paid_register(o.out_trade_no, 630))
+    assert len(group_messages) == 1 and "今日晋升" in group_messages[0]
+    assert_no_pay_info(group_messages, o)
+
+
+def test_no_account_order_but_account_created_before_fulfil_upgrades(db, pay, gateway, fulfiller, group_messages):
+    add_user(631)
+    o = run(service.start_order(631, wl_product().id, "alipay", gateway=gateway)).order
+    db.emby.sql_update_emby(db.emby.Emby.tg == 631, embyid="e631", lv="b", ex=datetime.now() + timedelta(days=2))
+    pay_order(o)
+    assert db.order.get_order(o.out_trade_no).status == "fulfilled"
+    assert get_user(631).lv == "a" and len(group_messages) == 1
+
+
+def test_register_queue_announces_paid_register():
+    src = (ROOT / "bot" / "func_helper" / "register_queue.py").read_text(encoding="utf-8")
+    body = src.split("async def _process_job", 1)[1].split("\n    @staticmethod", 1)[0]
+    tail = body.split("tem_adduser()", 1)[1]
+    assert "if job.paid_order:" in tail and "announce_paid_register(job.paid_order, job.user_id)" in tail
+
+
+# ---------- 注册 / 续期的群提示 ----------
+
+def test_paid_register_notice_text(db, pay, gateway, fulfiller, group_messages):
+    add_user(640)
+    o = run(service.start_order(640, add_product(kind="register", days=30).id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    assert group_messages == []
+    assert fulfill.complete_paid_register(o.out_trade_no, 640, "e640", "n640", "p", "1",
+                                          datetime.now() + timedelta(days=30))[0]
+    assert get_user(640).lv == "b"
+    run(fulfill.announce_paid_register(o.out_trade_no, 640))
+    assert group_messages == ["· 🎟️ 购买注册 - [用户640](tg://user?id=640) [640] 已开通账户"]
+
+
+def test_paid_renew_notice_text(db, pay, gateway, fulfiller, group_messages):
+    ex = datetime.now() + timedelta(days=3)
+    add_user(641, embyid="e641", lv="b", ex=ex)
+    o = run(service.start_order(641, add_product(kind="renew", days=30).id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    pay_order(o)  # 重复回调
+    new_ex = get_user(641).ex
+    assert group_messages == [f"· 🎟️ 购买续期 - [用户641](tg://user?id=641) [641] 续期 30 天\n"
+                              f"· 📅 实时到期 - {new_ex.strftime('%Y-%m-%d %H:%M:%S')}"]
+    assert_no_pay_info(group_messages, o)
+
+
+def test_paid_renew_permanent_notice(db, pay, gateway, fulfiller, group_messages):
+    add_user(642, embyid="e642", lv="b", ex=datetime.now())
+    o = run(service.start_order(642, add_product(kind="renew", days=None).id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    assert "续期为永久" in group_messages[0] and "实时到期 - 永久" in group_messages[0]
+
+
+def test_awaiting_register_reminders_do_not_announce(db, pay, gateway, fulfiller, group_messages):
+    add_user(643)
+    o = run(service.start_order(643, add_product(kind="register").id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    now = datetime.now() + timedelta(minutes=5)
+    for _ in range(3):
+        run(reconcile.reconcile_once(gateway=gateway, now=now))
+        now += timedelta(hours=2)
+    assert group_messages == []
+
+
+# ---------- 体验服 ----------
+
+def test_xs_notice_texts():
+    link = "[a](tg://user?id=1)"
+    assert group_notice.xs_text(link, "香港", "granted", 30) == "· 🧪 购买体验服 - [a](tg://user?id=1) 获得 香港 开号资格 30 天"
+    assert group_notice.xs_text(link, "香港", "renewed", 7) == "· 🧪 购买体验服 - [a](tg://user?id=1) 香港 体验号续期 7 天"
+
+
+def test_xs_purchase_announces_once(db, pay, gateway, fulfiller, group_messages, monkeypatch):
+    import bot
+    from bot.schemas.schemas import Xserver
+    from bot.sql_helper import sql_xserver
+    xc = Xserver(id="hk", name="香港", url="http://t:8096", api="K", all_user=5, all_user_open=5)
+    monkeypatch.setattr(bot, "config", type("C", (), {"xservers": [xc]})())
+    sql_xserver.xquota_ensure("hk", 5, 5)
+    add_user(650)
+    p = sql_pay.create_product("香港月卡", "xs_register", 30, Decimal("3"), enabled=True, server_id="hk")
+    o = run(service.start_order(650, p.id, "alipay", gateway=gateway)).order
+    pay_order(o)
+    pay_order(o)
+    assert group_messages == ["· 🧪 购买体验服 - [用户650](tg://user?id=650) 获得 香港 开号资格 30 天"]
+
+
+def test_name_markdown_is_cleaned():
+    async def weird(tg):
+        return "[x](y)`*_"
+
+    old = group_notice.set_name_resolver(weird)
+    try:
+        assert run(group_notice.user_link(7)) == "[xy](tg://user?id=7)"
+    finally:
+        group_notice.set_name_resolver(old)
+
+
+# ---------- 向导 ----------
+
+def _wl_index():
+    from bot.payments import product_wizard as wz
+    return wz.KIND_ORDER.index(WL)
+
+
+def test_wizard_whitelist_skips_duration(wiz, db):
+    click(OWNER, "payp:new")
+    assert has(wiz, f"k:{_wl_index()}") and "白名单" in text(wiz)
+    w(wiz, f"k:{_wl_index()}")
+    assert "价格" in text(wiz) and not has(wiz, "d:30")  # 跳过时长
+    w(wiz, "p:1")
+    assert "「白名单」" in text(wiz)
+    w(wiz, "n:d")
+    page = text(wiz)
+    assert "无（白名单永久有效）" in page and not has(wiz, "e:d")
+    w(wiz, "ok:1")
+    p = sql_pay.list_products()[-1]
+    assert (p.kind, p.days, p.name, p.enabled) == (WL, None, "白名单", 1)
+    detail = text(wiz)
+    assert "白名单（永久）" in detail and f"payp:e:{p.id}:days" not in wiz.callbacks()
+
+
+def test_wizard_switch_away_from_whitelist_requires_days(wiz, db):
+    from bot.payments import product_wizard as wz
+    click(OWNER, "payp:new")
+    w(wiz, f"k:{_wl_index()}")
+    w(wiz, "p:1")
+    w(wiz, "n:d")
+    w(wiz, "e:k")
+    w(wiz, "k:2")  # 改成通用
+    assert "时长" in text(wiz) and has(wiz, "d:30")  # 必须重新选时长，不会悄悄变永久
+    d = wz.current(OWNER)
+    wz.set_kind(d, WL, [])
+    assert d.days is None and "d" in d.done
+    with pytest.raises(ValueError):
+        wz.set_value(d, "d", 30)  # 白名单不能设时长
+
+
+def test_wizard_edit_product_to_whitelist(wiz, db):
+    p = add_product(kind="any", days=30)
+    click(OWNER, f"payp:e:{p.id}:kind")
+    w(wiz, f"k:{_wl_index()}")
+    got = sql_pay.get_product(p.id)
+    assert (got.kind, got.days) == (WL, None)
+    click(OWNER, f"payp:e:{p.id}:days")
+    assert "没有时长" in wiz.last("answer")[1]

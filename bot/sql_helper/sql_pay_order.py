@@ -34,11 +34,15 @@ MANUAL_STOCK = "stock"            # 迟到付款时库存不够
 MANUAL_NO_ACCOUNT = "no_account"  # 续期订单开通时用户已经没有账号
 MANUAL_HAS_ACCOUNT = "has_account"  # 注册订单开通时用户已经有账号（商品不是通用型）
 MANUAL_GAVE_UP = "gave_up"        # 自动开通重试达到上限
+MANUAL_ALREADY_WL = "already_wl"  # 白名单订单开通时用户已经是白名单（下单后被别的途径给了白名单）
+MANUAL_DISABLED = "disabled"      # 白名单订单开通时账号已被禁用（lv=c）
 MANUAL_REASONS = {
     MANUAL_STOCK: "库存不足（取消/超时后才付款）",
-    MANUAL_NO_ACCOUNT: "续期时已没有账号",
+    MANUAL_NO_ACCOUNT: "续期 / 升白名单时已没有账号",
     MANUAL_HAS_ACCOUNT: "注册时已有账号",
     MANUAL_GAVE_UP: "自动开通多次失败",
+    MANUAL_ALREADY_WL: "开通白名单时已是白名单",
+    MANUAL_DISABLED: "开通白名单时账号已禁用",
 }
 
 CREATE_OK = "ok"

@@ -19,7 +19,7 @@ from bot.payments.base import PaymentConfigError, log_safe
 from bot.payments.qr_messages import PAY_TYPE_NAMES
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay_order
-from bot.sql_helper.sql_pay import ACTION_NAMES, ORDER_STATUSES, STATUS_NAMES, STATUS_PAID, STATUS_PENDING, days_text
+from bot.sql_helper.sql_pay import ACTION_NAMES, ORDER_STATUSES, STATUS_NAMES, STATUS_PAID, STATUS_PENDING, term_text
 from bot.sql_helper.sql_pay_order import MANUAL_REASONS
 
 PAGE_SIZE = 8
@@ -147,7 +147,7 @@ def order_detail_text(o) -> str:
         manual = MANUAL_REASONS[sql_pay_order.MANUAL_GAVE_UP]
     return fit(f"🧾 **订单** `{o.out_trade_no}`\n\n"
             f"· 用户 | [{o.tg}](tg://user?id={o.tg})\n"
-            f"· 商品 | #{o.product_id} {o.product_name}（{days_text(o.days)}）\n"
+            f"· 商品 | #{o.product_id} {o.product_name}（{term_text(o.product_kind, o.days)}）\n"
             f"· 开通动作 | {ACTION_NAMES.get(o.action, o.action)}"
             f"{f'（体验服 {o.server_id}）' if o.server_id else ''}\n"
             f"· 金额 | {o.amount} 元  {PAY_TYPE_NAMES.get(o.pay_type or '', o.pay_type or '-')}\n"

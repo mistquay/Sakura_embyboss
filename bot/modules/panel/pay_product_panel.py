@@ -15,7 +15,7 @@ from bot.payments import product_wizard as wz
 from bot.payments.product_form import EDIT_FIELDS, FORM_HELP, FORM_TEMPLATE, parse_product_form
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay
-from bot.sql_helper.sql_pay import KIND_NAMES, XS_DEFAULT_DESCRIPTION, days_text
+from bot.sql_helper.sql_pay import KIND_NAMES, KIND_WHITELIST, XS_DEFAULT_DESCRIPTION, days_text, term_text
 
 
 def _product_detail(p) -> str:
@@ -23,7 +23,7 @@ def _product_detail(p) -> str:
     return fit(f"🛒 **商品 #{p.id}**（{'🟢 上架中' if p.enabled else '⚪ 已下架'}）\n\n"
                f"· 名称 | {p.name}\n"
                f"· 类型 | {KIND_NAMES.get(p.kind, p.kind)}\n"
-               f"· 时长 | {days_text(p.days)}\n"
+               f"· 时长 | {term_text(p.kind, p.days)}\n"
                f"· 价格 | {p.price} 元\n"
                f"· 库存 | {'不限' if p.stock is None else p.stock}\n"
                f"· 每人限购 | {'不限' if p.per_user_limit is None else p.per_user_limit}\n"
@@ -39,7 +39,8 @@ def _detail_ikb(p):
     if p.server_id:
         third.append(('✏️ 体验服', f'payp:e:{pid}:xsid'))
     return ikb([
-        [('✏️ 名称', f'payp:e:{pid}:name'), ('✏️ 类型', f'payp:e:{pid}:kind'), ('✏️ 时长', f'payp:e:{pid}:days')],
+        [('✏️ 名称', f'payp:e:{pid}:name'), ('✏️ 类型', f'payp:e:{pid}:kind')] +
+        ([] if p.kind == KIND_WHITELIST else [('✏️ 时长', f'payp:e:{pid}:days')]),
         [('✏️ 价格', f'payp:e:{pid}:price'), ('✏️ 库存', f'payp:e:{pid}:stock'), ('✏️ 限购', f'payp:e:{pid}:limit')],
         third,
         [('⬇️ 下架' if p.enabled else '⬆️ 上架', f'payp:tg:{pid}'), ('🗑️ 删除', f'payp:del:{pid}')],
@@ -50,7 +51,7 @@ def _detail_ikb(p):
 async def _show_list(call, notice: str = ""):
     products = sql_pay.list_products()
     lines = [f"{'🟢' if p.enabled else '⚪'} #{p.id} {short(p.name, 16)} | {KIND_NAMES.get(p.kind, p.kind)}"
-             f"{f'[{short(wz.server_label(p.server_id), 10)}]' if p.server_id else ''} | {days_text(p.days)}"
+             f"{f'[{short(wz.server_label(p.server_id), 10)}]' if p.server_id else ''} | {term_text(p.kind, p.days)}"
              f" | {p.price} 元"
              for p in products]
     text = (f"{notice}\n\n" if notice else "") + "🛒 **商品管理**\n\n" + \
@@ -140,7 +141,10 @@ def _summary_lines(d) -> list:
     lines = [f"· 类型 | {KIND_NAMES.get(d.kind, '未选') if d.kind else '未选'}"]
     if d.is_xs:
         lines.append(f"· 体验服 | {wz.server_label(d.server_id) if d.server_id else '未选'}")
-    lines.append(f"· 时长 | {days_text(d.days) if 'd' in d.done else '未选'}")
+    if d.is_whitelist:
+        lines.append("· 时长 | 无（白名单永久有效）")
+    else:
+        lines.append(f"· 时长 | {days_text(d.days) if 'd' in d.done else '未选'}")
     lines.append(f"· 价格 | {f'{d.price} 元' if d.price is not None else '未选'}")
     name = wz.display_name(d) if d.kind else '—'
     lines.append(f"· 名称 | {name}{'' if d.name else '（默认名）'}")
@@ -160,7 +164,7 @@ def _brief(d) -> str:
     if d.is_xs and d.server_id:
         parts.append(wz.server_label(d.server_id))
     if "d" in d.done:
-        parts.append(days_text(d.days))
+        parts.append(term_text(d.kind, d.days))
     if d.price is not None and "p" in d.done:
         parts.append(f"{d.price} 元")
     return " · ".join(parts)
@@ -196,12 +200,11 @@ def render(d, error: str = ""):
     if step == "k":
         servers = wz.enabled_xservers()
         blocks.append("请选择商品类型：\n" + "\n".join(f"· **{KIND_NAMES[k]}**：{wz.KIND_HINTS[k]}"
-                                                    for k in wz.KIND_ORDER))
+                                                    for row in wz.KIND_ROWS for k in row))
         if not servers:
             blocks.append("（还没有启用的体验服，体验服类型暂时不能选）")
-        buttons = [(_mark(d.kind == k and 'k' in d.done, KIND_NAMES[k]), _cb(d, 'k', i))
-                   for i, k in enumerate(wz.KIND_ORDER)]
-        rows = _rows(buttons, 3)
+        rows = [[(_mark(d.kind == k and 'k' in d.done, KIND_NAMES[k]), _cb(d, 'k', wz.KIND_ORDER.index(k)))
+                 for k in row] for row in wz.KIND_ROWS]
     elif step == "s":
         servers = wz.enabled_xservers()
         d.choices = [xc.id for xc in servers]
@@ -254,7 +257,9 @@ def render(d, error: str = ""):
         edits = [('✏️ 类型', _cb(d, 'e', 'k'))]
         if d.is_xs:
             edits.append(('✏️ 体验服', _cb(d, 'e', 's')))
-        edits += [('✏️ 时长', _cb(d, 'e', 'd')), ('✏️ 价格', _cb(d, 'e', 'p')), ('✏️ 名称', _cb(d, 'e', 'n')),
+        if not d.is_whitelist:
+            edits.append(('✏️ 时长', _cb(d, 'e', 'd')))
+        edits += [('✏️ 价格', _cb(d, 'e', 'p')), ('✏️ 名称', _cb(d, 'e', 'n')),
                   ('✏️ 库存', _cb(d, 'e', 'q')), ('✏️ 限购', _cb(d, 'e', 'l')), ('✏️ 排序', _cb(d, 'e', 'o')),
                   ('✏️ 说明', _cb(d, 'e', 'x'))]
         rows = [[('✅ 创建并上架', _cb(d, 'ok', 1)), ('💾 保存为下架', _cb(d, 'ok', 0))]] + _rows(edits, 3)
@@ -328,6 +333,8 @@ async def payp_edit(_, call):
     if p is None:
         return await callAnswer(call, '商品不存在', True)
     step = wz.EDIT_CODE_TO_STEP[code]
+    if step == "d" and p.kind == KIND_WHITELIST:
+        return await callAnswer(call, '白名单商品没有时长。', True)
     if step == "s" and p.kind not in sql_pay.XS_KINDS:
         return await callAnswer(call, '主服商品不用选体验服；要改成体验服商品请点「✏️ 类型」。', True)
     await _drop_old_draft(call)
@@ -469,7 +476,8 @@ async def payp_wizard(_, call):
                 raise ValueError("这一项不能自定义")
             return await _ask_input(call, d, arg)
         if act == "e":
-            if arg not in wz.STEP_NAMES or arg == "f" or (arg == "s" and not d.is_xs):
+            if arg not in wz.STEP_NAMES or arg == "f" or (arg == "s" and not d.is_xs) or \
+                    (arg == "d" and d.is_whitelist):
                 raise ValueError("不能修改这一项")
             wz.goto(d, arg)
             await callAnswer(call, f'✏️ {wz.STEP_NAMES[arg]}')

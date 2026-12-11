@@ -23,11 +23,14 @@ KIND_ANY = "any"
 KIND_XS_REGISTER = "xs_register"
 KIND_XS_RENEW = "xs_renew"
 KIND_XS_ANY = "xs_any"
-MAIN_KINDS = (KIND_REGISTER, KIND_RENEW, KIND_ANY)
+# 白名单商品：付款后等于管理员给了白名单（emby.lv='a'，不改到期时间）；没号的先走付费开号再升白名单。没有时长（days 恒为空）
+KIND_WHITELIST = "whitelist"
+MAIN_KINDS = (KIND_REGISTER, KIND_RENEW, KIND_ANY, KIND_WHITELIST)
 XS_KINDS = (KIND_XS_REGISTER, KIND_XS_RENEW, KIND_XS_ANY)
 PRODUCT_KINDS = MAIN_KINDS + XS_KINDS
 KIND_NAMES = {KIND_REGISTER: "注册", KIND_RENEW: "续期", KIND_ANY: "通用",
-              KIND_XS_REGISTER: "体验服注册", KIND_XS_RENEW: "体验服续期", KIND_XS_ANY: "体验服通用"}
+              KIND_XS_REGISTER: "体验服注册", KIND_XS_RENEW: "体验服续期", KIND_XS_ANY: "体验服通用",
+              KIND_WHITELIST: "白名单"}
 XS_DEFAULT_DESCRIPTION = "到期自动删除；主服被封或删号时体验号跟着处理"
 
 # 订单的开通动作（下单时按用户有没有账号确定）
@@ -35,9 +38,10 @@ ACTION_REGISTER = "register"
 ACTION_RENEW = "renew"
 ACTION_XS_REGISTER = "xs_register"  # 发放体验服开号资格
 ACTION_XS_RENEW = "xs_renew"        # 体验服续期
-ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW, ACTION_XS_REGISTER, ACTION_XS_RENEW)
+ACTION_WHITELIST = "whitelist"      # 已有账号升白名单（没号的白名单订单动作是 register，开号时一并升白名单）
+ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW, ACTION_XS_REGISTER, ACTION_XS_RENEW, ACTION_WHITELIST)
 ACTION_NAMES = {ACTION_REGISTER: "注册", ACTION_RENEW: "续期", ACTION_XS_REGISTER: "体验服开号资格",
-                ACTION_XS_RENEW: "体验服续期"}
+                ACTION_XS_RENEW: "体验服续期", ACTION_WHITELIST: "升白名单"}
 
 STATUS_PENDING = "pending"
 STATUS_PAID = "paid"
@@ -193,7 +197,7 @@ def parse_kind(value) -> str:
     for kind, name in KIND_NAMES.items():
         if text in (kind, name):
             return kind
-    raise ValueError("类型只能是 注册 / 续期 / 通用 / 体验服注册 / 体验服续期 / 体验服通用")
+    raise ValueError("类型只能是 注册 / 续期 / 通用 / 白名单 / 体验服注册 / 体验服续期 / 体验服通用")
 
 
 def clean_server_id(value) -> Optional[str]:
@@ -206,9 +210,11 @@ def clean_server_id(value) -> Optional[str]:
 
 
 def validate_product(kind: str, days: Optional[int], server_id: Optional[str]) -> None:
-    """体验服商品必须绑定体验服、不能永久；主服商品不能绑定体验服。不合法抛 ValueError。"""
+    """体验服商品必须绑定体验服、不能永久；主服商品不能绑定体验服；白名单商品没有时长。不合法抛 ValueError。"""
     if kind not in PRODUCT_KINDS:
         raise ValueError(f"未知商品类型: {kind!r}")
+    if kind == KIND_WHITELIST and days is not None:
+        raise ValueError("白名单商品没有时长（时长写「永久」或不填）")
     if kind in XS_KINDS:
         if not server_id:
             raise ValueError("体验服商品要填「体验服」（体验服编号）")
@@ -238,6 +244,11 @@ def clean_description(value) -> Optional[str]:
 
 def days_text(days: Optional[int]) -> str:
     return "永久" if days is None else f"{days} 天"
+
+
+def term_text(kind: Optional[str], days: Optional[int]) -> str:
+    """商品 / 订单的时长显示：白名单商品显示「白名单（永久）」，其余同 days_text。"""
+    return "白名单（永久）" if kind == KIND_WHITELIST else days_text(days)
 
 
 # ---------- 商品 ----------
@@ -281,8 +292,9 @@ def list_products(only_enabled: bool = False) -> List[PayProduct]:
 
 
 def list_buyable_products(action: str) -> List[PayProduct]:
-    """上架中、类型匹配（注册动作：注册/通用；续期动作：续期/通用）、库存未售罄的商品。"""
-    kinds = (KIND_REGISTER, KIND_ANY) if action == ACTION_REGISTER else (KIND_RENEW, KIND_ANY)
+    """上架中、类型匹配（注册动作：注册/通用/白名单；续期动作：续期/通用/白名单）、库存未售罄的商品。"""
+    kinds = (KIND_REGISTER, KIND_ANY, KIND_WHITELIST) if action == ACTION_REGISTER \
+        else (KIND_RENEW, KIND_ANY, KIND_WHITELIST)
     with Session() as session:
         return (session.query(PayProduct)
                 .filter(PayProduct.enabled == 1, PayProduct.kind.in_(kinds))

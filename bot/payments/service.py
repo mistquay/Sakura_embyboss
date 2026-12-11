@@ -28,8 +28,8 @@ from bot.payments import gateways
 from bot.payments.epay_gateway import PAY_TYPES
 from bot.sql_helper import Session
 from bot.sql_helper import sql_pay, sql_pay_order
-from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, KIND_ANY, KIND_REGISTER, KIND_RENEW,
-                                    LATE_PAYABLE_STATUSES, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED,
+from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, ACTION_WHITELIST, KIND_ANY, KIND_REGISTER,
+                                    KIND_RENEW, KIND_WHITELIST, LATE_PAYABLE_STATUSES, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED,
                                     STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING, STATUS_REJECTED, PayOrder)
 
 SOURCE_NOTIFY = "notify"
@@ -64,10 +64,12 @@ _RAW_EXCLUDED = ("sign", "sign_type", "key")
 
 DISABLED_TEXT = ("🚫 你的账号当前是禁用状态，不能购买。\n"
                  "可以在「兑换商店」用兑换解封恢复账号，或联系管理员。")
+ALREADY_WHITELIST_TEXT = "🌟 你已经是白名单用户，无需购买白名单。"
 
 Fulfiller = Callable[[PayOrder], Awaitable[Any]]
 QrRetirer = Callable[[PayOrder, str], Awaitable[Any]]
 UserMessenger = Callable[..., Awaitable[Any]]
+GroupMessenger = Callable[[str], Awaitable[Any]]
 
 
 class OrderRefused(PaymentError):
@@ -85,6 +87,7 @@ def pay_config():
 _fulfiller: Optional[Fulfiller] = None
 _qr_retirer: Optional[QrRetirer] = None
 _user_messenger: Optional[UserMessenger] = None
+_group_messenger: Optional[GroupMessenger] = None
 
 
 def set_fulfiller(fn: Optional[Fulfiller]) -> Optional[Fulfiller]:
@@ -127,6 +130,37 @@ async def send_user_message(tg: int, text: str, buttons=None, what: str = "") ->
         return True
     except Exception as e:  # noqa: BLE001
         LOGGER.warning(f"私聊通知发送失败 tg={tg} {what}: {type(e).__name__}: {log_safe(e, 200)}")
+        return False
+
+
+async def _default_group_messenger(text: str) -> None:
+    """发到第一个授权群（与兑换码的群提示 sendMessage(send=True) 相同的群）。没配置群时抛异常，由调用方记日志。"""
+    import bot as bot_pkg  # 延迟导入：测试和导入期不创建 Pyrogram Client
+    groups = list(getattr(bot_pkg, "group", None) or [])
+    if not groups:
+        raise RuntimeError("config.group 未配置")
+    await bot_pkg.bot.send_message(chat_id=groups[0], text=text)
+
+
+_group_messenger = _default_group_messenger
+
+
+def set_group_messenger(fn: Optional[GroupMessenger]) -> Optional[GroupMessenger]:
+    global _group_messenger
+    old, _group_messenger = _group_messenger, fn
+    return old
+
+
+async def send_group_message(text: str, what: str = "") -> bool:
+    """往授权群发一条提示：带超时，失败（群没配置、Bot 被禁言 / 踢出等）只记 warning，不影响开通。"""
+    fn = _group_messenger
+    if fn is None:
+        return False
+    try:
+        await asyncio.wait_for(fn(text), timeout=NOTIFY_TIMEOUT_SECONDS)
+        return True
+    except Exception as e:  # noqa: BLE001
+        LOGGER.warning(f"群提示发送失败 {what}: {type(e).__name__}: {log_safe(e, 200)}")
         return False
 
 
@@ -178,6 +212,9 @@ def resolve_action(kind: str, has_account: bool) -> Optional[str]:
         return ACTION_RENEW if has_account else None
     if kind == KIND_ANY:
         return ACTION_RENEW if has_account else ACTION_REGISTER
+    if kind == KIND_WHITELIST:
+        # 有号直接升白名单；没号先走付费开号（与注册商品同一条路），开号时一并升白名单
+        return ACTION_WHITELIST if has_account else ACTION_REGISTER
     return None
 
 
@@ -244,6 +281,8 @@ def check_buyer(tg: int, product_id: int) -> Tuple[Any, Any, str]:
             return user, product, xserver_goods.check_xs_buyer(user, product)
         except xserver_goods.XsRefused as e:
             raise OrderRefused(str(e)) from None
+    if product.kind == KIND_WHITELIST and user.lv == "a":
+        raise OrderRefused(ALREADY_WHITELIST_TEXT)
     action = resolve_action(product.kind, bool(user.embyid))
     if action is None:
         raise OrderRefused("这个商品只卖给还没有账号的人。" if product.kind == KIND_REGISTER

@@ -167,7 +167,10 @@ class RegisterQueueManager:
 
             tem_adduser()
 
-            if schedall.check_ex:
+            whitelist = bool(job.paid_order) and getattr(sql_get_emby_by_tg(job.user_id), "lv", None) == 'a'
+            if whitelist:
+                ex_text = '白名单用户，无到期时间'
+            elif schedall.check_ex:
                 ex_text = ex.strftime("%Y-%m-%d %H:%M:%S")
             elif schedall.low_activity:
                 ex_text = f'__若{config.activity_check_days}天无观看将封禁__'
@@ -185,6 +188,10 @@ class RegisterQueueManager:
                 f'{emby_line}\n\n'
                 f'**·【服务器】 - 查看线路和密码**',
             )
+            if job.paid_order:
+                # 付费开号：和兑换注册码一样往群里发提示（白名单商品发白名单提示）；失败只记日志
+                from bot.payments.fulfill import announce_paid_register
+                await announce_paid_register(job.paid_order, job.user_id)
 
     @staticmethod
     def _complete_paid_register(job: RegisterJob, emby_id: str, pwd: str, ex):

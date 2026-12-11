@@ -1,7 +1,7 @@
 """
 商品新建 / 编辑向导：草稿、步骤流转、默认值（纯逻辑，便于测试；界面在 pay_product_panel）。
 
-新建主流程：类型 → 体验服（仅体验服类型；只有一台时自动选中）→ 时长 → 价格 → 名称 → 确认页。
+新建主流程：类型 → 体验服（仅体验服类型；只有一台时自动选中）→ 时长（白名单类型跳过）→ 价格 → 名称 → 确认页。
 库存、每人限购、排序、说明有默认值，只在确认页按「✏️」修改。确认页可「创建并上架」或「保存为下架」。
 编辑已有商品：从商品详情点某一项进入同样的按钮页，选完直接保存；改类型时如需补选体验服 / 时长会接着问。
 
@@ -15,13 +15,15 @@ from decimal import Decimal
 from typing import Dict, List, Optional
 
 from bot.sql_helper import sql_pay
-from bot.sql_helper.sql_pay import (KIND_ANY, KIND_REGISTER, KIND_RENEW, KIND_XS_ANY, KIND_XS_REGISTER,
-                                    KIND_XS_RENEW, NAME_MAX_LEN, XS_KINDS)
+from bot.sql_helper.sql_pay import (KIND_ANY, KIND_REGISTER, KIND_RENEW, KIND_WHITELIST, KIND_XS_ANY,
+                                    KIND_XS_REGISTER, KIND_XS_RENEW, NAME_MAX_LEN, XS_KINDS)
 
 DRAFT_TTL = 30 * 60  # 草稿 30 分钟不操作作废
 INPUT_TIMEOUT = 180  # 自定义输入等待秒数
 
-KIND_ORDER = (KIND_REGISTER, KIND_RENEW, KIND_ANY, KIND_XS_REGISTER, KIND_XS_RENEW, KIND_XS_ANY)
+# 按钮用序号（payp:w:<nonce>:k:<序号>），新类型只往后加；显示顺序见 KIND_ROWS
+KIND_ORDER = (KIND_REGISTER, KIND_RENEW, KIND_ANY, KIND_XS_REGISTER, KIND_XS_RENEW, KIND_XS_ANY, KIND_WHITELIST)
+KIND_ROWS = ((KIND_REGISTER, KIND_RENEW), (KIND_ANY, KIND_WHITELIST), (KIND_XS_REGISTER, KIND_XS_RENEW, KIND_XS_ANY))
 KIND_HINTS = {
     KIND_REGISTER: "没号的人买，付款后开号",
     KIND_RENEW: "有号的人买，付款后加时长",
@@ -29,6 +31,7 @@ KIND_HINTS = {
     KIND_XS_REGISTER: "买体验服开号资格",
     KIND_XS_RENEW: "给体验号加时长",
     KIND_XS_ANY: "没体验号发资格、有体验号续期",
+    KIND_WHITELIST: "永久白名单：有号直接升白名单，没号开号后即白名单（不用选时长）",
 }
 DAYS_OPTIONS = (7, 30, 90, 180, 365)
 PRICE_OPTIONS = ("0.01", "5", "10", "20", "30", "50", "100")
@@ -85,6 +88,10 @@ class Draft:
     @property
     def is_xs(self) -> bool:
         return self.kind in XS_KINDS
+
+    @property
+    def is_whitelist(self) -> bool:
+        return self.kind == KIND_WHITELIST
 
     @property
     def step(self) -> Optional[str]:
@@ -186,6 +193,8 @@ def _server_name(server_id: Optional[str]) -> str:
 
 def default_name(kind: Optional[str], days: Optional[int], server_id: Optional[str] = None) -> str:
     """按类型和时长生成默认名：月卡 / 注册月卡 / 续期季卡 / 体验服A 30 天 / 体验服A 开号 30 天。"""
+    if kind == KIND_WHITELIST:
+        return "白名单"
     if kind in XS_KINDS:
         sname = _server_name(server_id)
         middle = {KIND_XS_REGISTER: " 开号", KIND_XS_RENEW: " 续期"}.get(kind, "")
@@ -203,7 +212,11 @@ def display_name(d: Draft) -> str:
 # ---------- 步骤流转 ----------
 
 def _needed(d: Draft, step: str) -> bool:
-    return d.is_xs if step == "s" else True
+    if step == "s":
+        return d.is_xs
+    if step == "d":
+        return not d.is_whitelist  # 白名单商品没有时长
+    return True
 
 
 def pending_step(d: Draft) -> str:
@@ -254,8 +267,15 @@ def set_kind(d: Draft, kind: str, servers: list) -> None:
     keep = d.mode == "edit" and d.server_id is not None and d.server_id == d.origin.get("server_id")
     if kind in XS_KINDS and not servers and not keep:
         raise ValueError("还没有启用的体验服，不能建体验服商品")
+    was_whitelist = d.kind == KIND_WHITELIST
     d.kind = kind
     d.done.add("k")
+    if kind == KIND_WHITELIST:
+        d.days = None  # 白名单没有时长
+        d.done.add("d")
+    elif was_whitelist:
+        d.days = None
+        d.done.discard("d")  # 从白名单改成别的类型：要重新选时长，不能悄悄变成永久
     if kind in XS_KINDS:
         if not keep and d.server_id not in [xc.id for xc in servers]:
             d.server_id = None
@@ -277,6 +297,8 @@ def set_server(d: Draft, server_id: str) -> None:
 def set_value(d: Draft, step: str, value) -> None:
     """设置 时长 / 价格 / 名称 / 库存 / 限购 / 排序 / 说明（value 已解析）。"""
     if step == "d":
+        if d.is_whitelist:
+            raise ValueError("白名单商品没有时长")
         if value is None and d.is_xs:
             raise ValueError("体验服商品不能设为永久")
         d.days = value
@@ -311,7 +333,8 @@ def parse_input(step: str, text: str):
 # ---------- 提交 ----------
 
 def values(d: Draft) -> Dict:
-    return {"name": display_name(d), "kind": d.kind, "days": d.days, "price": d.price, "stock": d.stock,
+    return {"name": display_name(d), "kind": d.kind, "days": None if d.is_whitelist else d.days,
+            "price": d.price, "stock": d.stock,
             "per_user_limit": d.per_user_limit, "sort": d.sort, "description": d.description,
             "server_id": d.server_id if d.is_xs else None}
 

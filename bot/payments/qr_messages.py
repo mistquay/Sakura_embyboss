@@ -16,7 +16,7 @@ from bot import LOGGER
 from bot.payments.base import PAY_URL, CreateResult, log_safe
 from bot.payments.qr import render_qrcode_png
 from bot.sql_helper import sql_pay_order
-from bot.sql_helper.sql_pay import STATUS_CANCELLED, STATUS_EXPIRED, STATUS_PAID, PayOrder, days_text
+from bot.sql_helper.sql_pay import STATUS_CANCELLED, STATUS_EXPIRED, STATUS_PAID, PayOrder, term_text
 
 PLACEHOLDER_IMAGE = Path(__file__).resolve().parents[2] / "image" / "bot2.png"
 
@@ -68,7 +68,7 @@ def _ikb(rows):
 def qr_caption(order: PayOrder, result: CreateResult, expire_at: datetime) -> str:
     way = PAY_TYPE_NAMES.get(order.pay_type or "", order.pay_type or "")
     text = (f"💳 **请扫码付款**\n\n"
-            f"· 商品 | {order.product_name}（{days_text(order.days)}）\n"
+            f"· 商品 | {order.product_name}（{term_text(order.product_kind, order.days)}）\n"
             f"· 金额 | **{order.amount}** 元\n"
             f"· 方式 | {way}\n"
             f"· 订单号 | `{order.out_trade_no}`\n"
