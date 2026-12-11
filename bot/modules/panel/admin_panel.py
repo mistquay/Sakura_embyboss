@@ -458,10 +458,15 @@ async def delete_unused_codes(_, call):
     await editMessage(call, text, buttons=keyboard)
 
 
-@bot.on_callback_query(filters.regex('ch_admin_link'))
+def _can_view_codes(uid, target) -> bool:
+    """注册码明细：owner 看所有人，管理员只看自己的（target 来自按钮数据，不可信）。"""
+    return uid in owners or uid == target
+
+
+@bot.on_callback_query(filters.regex(r'^ch_admin_link-\d+$') & admins_on_filter)
 async def ch_admin_link(client, call):
     i = int(call.data.split('-')[1])
-    if call.from_user.id not in owners and call.from_user.id != i:
+    if not _can_view_codes(call.from_user.id, i):
         return await callAnswer(call, '🚫 你怎么偷窥别人呀! 你又不是owner', True)
     await callAnswer(call, f'💫 管理员 {i} 的注册码')
     a, b, c, d, f, e= sql_count_code(i)
@@ -472,12 +477,12 @@ async def ch_admin_link(client, call):
     await editMessage(call, text, date_ikb(i))
 
 
-@bot.on_callback_query(
-    filters.regex('register_mon') | filters.regex('register_sea')
-    | filters.regex('register_half') | filters.regex('register_year') | filters.regex('register_used') | filters.regex('register_unused'))
+@bot.on_callback_query(filters.regex(r'^register_(mon|sea|half|year|used|unused)_\d+$') & admins_on_filter)
 async def buy_mon(_, call):
-    await call.answer('✅ 显示注册码')
     cd, times, u = call.data.split('_')
+    if not _can_view_codes(call.from_user.id, int(u)):
+        return await callAnswer(call, '🚫 你怎么偷窥别人呀! 你又不是owner', True)
+    await call.answer('✅ 显示注册码')
     n = getattr(ExDate(), times)
     a, i = sql_count_p_code(u, n)
     if a is None:
@@ -538,7 +543,7 @@ async def set_freeze_days(_, call):
         await editMessage(call, f"✔️ 成功，您已设置 **封存账号天数 {a}**", buttons=back_free_ikb)
         LOGGER.info(f"【admin】：管理员 {call.from_user.first_name} 调整了封存账号天数：{a}")
 
-@bot.on_callback_query(filters.regex('set_invite_lv'))
+@bot.on_callback_query(filters.regex('set_invite_lv') & admins_on_filter)
 async def invite_lv_set(_, call):
     try:
         method = call.data
@@ -562,7 +567,7 @@ async def invite_lv_set(_, call):
         return
     except IndexError:
         pass
-@bot.on_callback_query(filters.regex('set_checkin_lv'))
+@bot.on_callback_query(filters.regex('set_checkin_lv') & admins_on_filter)
 async def checkin_lv_set(_, call):
     try:
         method = call.data

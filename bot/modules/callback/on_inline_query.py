@@ -67,6 +67,11 @@ async def find_sth_media(_, inline_query: InlineQuery):
                 results = []
                 for i in ret_movies:
                     typer = ['movie', '🎬'] if i['item_type'] == 'Movie' else ['tv', '📺']
+                    row = [InlineKeyboardButton(text=f'🍿 TMDB',
+                                                url=f'https://www.themoviedb.org/{typer[0]}/{i["tmdbid"]}')]
+                    fav_data = f'favorited:{i["item_id"]}'
+                    if len(fav_data.encode()) <= 64:  # callback data 超过 64 字节 Telegram 会拒掉整批结果，超长就不给收藏按钮
+                        row.append(InlineKeyboardButton(text=f'点击收藏 💘', callback_data=fav_data))
                     result = InlineQueryResultArticle(
                         title=f"{typer[1]} {i['title']} ({i['year']})",
                         # id=str(uuid.uuid4()),
@@ -81,10 +86,7 @@ async def find_sth_media(_, inline_query: InlineQuery):
                             f"**🧬加入日期** | {i['add']}\n\n"
                             f"**{i['taglines']}**\n"
                             f"{i['overview']}", disable_web_page_preview=False),
-                        reply_markup=InlineKeyboardMarkup(
-                            [[InlineKeyboardButton(text=f'🍿 TMDB',
-                                                   url=f'https://www.themoviedb.org/{typer[0]}/{i["tmdbid"]}'),
-                              InlineKeyboardButton(text=f'点击收藏 💘', callback_data=f'favorited:{i["item_id"]}')]]),
+                        reply_markup=InlineKeyboardMarkup([row]),
                         # url=f't.me/{bot_name}?start=itemid-{i["item_id"]}')]]),
                         thumb_url=i['photo'], thumb_width=220, thumb_height=330)
                     results.append(result)
@@ -96,9 +98,10 @@ async def find_sth_media(_, inline_query: InlineQuery):
         pass
 
 
-@bot.on_callback_query(filters.regex('favorited'))
+@bot.on_callback_query(filters.regex(r'^favorited:'))
 async def favorite_item(_, call):
-    item_id = call.data.split(':')[1]
+    # 条目 ID 原样取冒号后的全部内容（FYMS 的 ID 可能带横线等字符）；收藏到的是点击者自己的账户
+    item_id = call.data.split(':', 1)[1]
     try:
         e = sql_get_emby(call.from_user.id).embyid
         success, title = await asyncio.gather(emby.add_favorite_items(emby_id=e, item_id=item_id),

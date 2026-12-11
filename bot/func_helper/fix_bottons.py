@@ -115,13 +115,15 @@ def store_ikb():
 re_store_renew = ikb([[('✨ 重新输入', 'changetg'), ('💫 取消输入', 'storeall')]])
 
 
-def del_me_ikb(embyid) -> InlineKeyboardMarkup:
-    return ikb([[('🎯 确定', f'delemby-{embyid}')], [('🔙 取消', 'members')]])
+# 用户自助操作的按钮不带 Emby ID：处理时按点击者的 TG 从数据库取账户，
+# 防止伪造按钮数据操作别人的账户，也避开带横线的 UUID 被 split('-') 截断
+def del_me_ikb() -> InlineKeyboardMarkup:
+    return ikb([[('🎯 确定', 'delemby')], [('🔙 取消', 'members')]])
 
 
-def emby_block_ikb(embyid) -> InlineKeyboardMarkup:
+def emby_block_ikb() -> InlineKeyboardMarkup:
     return ikb(
-        [[("✔️️ - 显示", f"emby_unblock-{embyid}"), ("✖️ - 隐藏", f"emby_block-{embyid}")], [("🔙 返回", "members")]])
+        [[("✔️️ - 显示", "emby_unblock"), ("✖️ - 隐藏", "emby_block")], [("🔙 返回", "members")]])
 
 
 user_emby_block_ikb = ikb([[('✅ 已隐藏', 'members')]])

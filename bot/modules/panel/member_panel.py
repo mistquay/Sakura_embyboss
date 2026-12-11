@@ -9,6 +9,7 @@ import asyncio
 import datetime
 import math
 import random
+import time
 from datetime import timedelta, datetime
 from bot.schemas import ExDate, Yulv
 from bot import bot, LOGGER, _open, emby_line, sakura_b, ranks, group, config, bot_name, schedall
@@ -31,6 +32,10 @@ from bot.modules.commands.xserver_code import xs_redeem_code
 from bot.sql_helper.sql_code import sql_count_c_code
 from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2
+
+# 自助删号：安全码验证通过后记 {tg: 验证时刻}，点「确定」时取走；没验证或超时的 'delemby' 点击不执行删除
+DEL_VERIFY_TTL = 300
+_del_verified = {}
 
 # 创号函数（paid_order：已付款的注册订单，付款前已检查过名额，开号跳过名额与注册资格检查）
 async def create_user(_, call, stats, paid_order=None):
@@ -404,21 +409,40 @@ async def del_me(_, call):
                 await m.delete()
                 await editMessage(call, '**⚠️ 如果您的账户到期，我们将封存您的账户，但仍保留数据'
                                         '而如果您选择删除，这意味着服务器会将您此前的活动数据全部删除。\n**',
-                                  buttons=del_me_ikb(e.embyid))
+                                  buttons=del_me_ikb())
+                _del_verified[call.from_user.id] = time.monotonic()
             else:
                 await m.delete()
                 await editMessage(call, '**💢 验证不通过，安全码错误。**', re_delme_ikb)
 
 
-@bot.on_callback_query(filters.regex('delemby'))
+def _take_del_verified(tg) -> bool:
+    """取走并检查删号前的安全码验证标记（一次性，DEL_VERIFY_TTL 秒内有效）。"""
+    at = _del_verified.pop(tg, None)
+    return at is not None and time.monotonic() - at <= DEL_VERIFY_TTL
+
+
+# 按钮数据只认 'delemby'：不带 Emby ID，删的永远是点击者自己的账户。
+# 旧版按钮带 -embyid（FYMS 的 UUID 被 split('-') 截断）或伪造的后缀，一律当失效处理，不调 Emby。
+@bot.on_callback_query(filters.regex(r'^delemby(-.*)?$'))
 async def del_emby(_, call):
+    tg = call.from_user.id
+    if call.data != 'delemby':
+        _del_verified.pop(tg, None)
+        return await callAnswer(call, '⚠️ 按钮已失效，请重新点「删除账号」操作', True)
+    if not _take_del_verified(tg):
+        return await callAnswer(call, '⚠️ 安全码验证已过期，请重新点「删除账号」验证', True)
+    e = sql_get_emby(tg=tg)
+    if e is None or e.embyid is None:
+        return await callAnswer(call, '未查询到账户，不许乱点！💢', True)
+
     send = await callAnswer(call, "🎯 get，正在删除ing。。。")
     if send is False:
         return
 
-    embyid = call.data.split('-')[1]
+    embyid = e.embyid
     if await emby.emby_del(emby_id=embyid):
-        sql_update_emby(Emby.embyid == embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
+        sql_update_emby(Emby.tg == tg, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
         tem_deluser()
         send1 = await editMessage(call, '🗑️ 好了，已经为您删除...\n愿来日各自安好，山高水长，我们有缘再见！',
                                   buttons=back_members_ikb)
@@ -529,13 +553,30 @@ async def embyblocks(_, call):
         await asyncio.gather(callAnswer(call, "✅ 到位"),
                              editMessage(call,
                                          f'🤺 用户状态：{stat}\n🎬 目前设定的库为: \n\n**{block}**\n\n请选择你的操作。',
-                                         buttons=emby_block_ikb(data.embyid)))
+                                         buttons=emby_block_ikb()))
 
 
-# 隐藏
-@bot.on_callback_query(filters.regex('emby_block'))
+async def _own_block_embyid(call):
+    """显隐媒体库只操作点击者自己的账户：按 TG 从数据库取 embyid（不信任按钮数据），条件同 embyblocks 菜单。"""
+    data = sql_get_emby(tg=call.from_user.id)
+    if not data:
+        await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
+        return None
+    if data.embyid is None:
+        await callAnswer(call, '❓ 未查询到账户，不许乱点!', True)
+        return None
+    if data.lv == "c":
+        await callAnswer(call, '💢 账户到期，封禁中无法使用！', True)
+        return None
+    return data.embyid
+
+
+# 隐藏（旧消息上的按钮带 -embyid 后缀，忽略后缀，仍只操作自己的账户）
+@bot.on_callback_query(filters.regex(r'^emby_block(-.*)?$'))
 async def user_emby_block(_, call):
-    embyid = call.data.split('-')[1]
+    embyid = await _own_block_embyid(call)
+    if embyid is None:
+        return
     send = await callAnswer(call, f'🎬 正在为您关闭显示ing')
     if send is False:
         return
@@ -556,9 +597,11 @@ async def user_emby_block(_, call):
 
 
 # 显示
-@bot.on_callback_query(filters.regex('emby_unblock'))
+@bot.on_callback_query(filters.regex(r'^emby_unblock(-.*)?$'))
 async def user_emby_unblock(_, call):
-    embyid = call.data.split('-')[1]
+    embyid = await _own_block_embyid(call)
+    if embyid is None:
+        return
     send = await callAnswer(call, f'🎬 正在为您开启显示ing')
     if send is False:
         return
