@@ -14,7 +14,7 @@ import hashlib
 import hmac
 import json
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import aiohttp
 
@@ -88,6 +88,34 @@ def _code_ok(code: Any) -> bool:
     return not isinstance(code, bool) and (code == 1 or code == "1")
 
 
+async def request_json(base_url: str, timeout: aiohttp.ClientTimeout, method: str, path: str, log_path: str,
+                       redact: Callable[[Any], str] = str, **kwargs) -> dict:
+    """V1 / V2 共用的 HTTP 请求：禁止跟随跳转；网络异常只记类型名并切断异常链；非 JSON 正文脱敏后截断记录。"""
+    url = base_url + path
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            # 禁止跟随重定向：V1 查单的 key 在查询串里，若网关（或被劫持的域名）返回 3xx，跟随会把 key 带到别的主机
+            async with session.request(method, url, allow_redirects=False, **kwargs) as resp:
+                status = resp.status
+                body = await resp.text()
+    except Exception as e:  # noqa: BLE001
+        # aiohttp 异常文本常含完整 URL（V1 查单时带 key），只记录异常类型名，并用 from None 切断异常链
+        LOGGER.warning(f"易支付请求失败 {method} {log_path}: {type(e).__name__}")
+        raise PaymentGatewayError(f"易支付请求失败 {log_path}: {type(e).__name__}") from None
+    if status != 200:
+        LOGGER.warning(f"易支付 HTTP {status} {method} {log_path}")
+        raise PaymentGatewayError(f"易支付 HTTP {status} {log_path}")
+    try:
+        data = json.loads(body)
+    except ValueError:
+        snippet = redact(body[:200])
+        LOGGER.warning(f"易支付返回非 JSON {method} {log_path}: {snippet!r}")
+        raise PaymentGatewayError(f"易支付返回非 JSON {log_path}") from None
+    if not isinstance(data, dict):
+        raise PaymentGatewayError(f"易支付返回格式不对 {log_path}")
+    return data
+
+
 class EpayGateway:
     """易支付 V1 网关，实现 bot.payments.base.PaymentGateway。"""
 
@@ -113,29 +141,7 @@ class EpayGateway:
         return str(text).replace(self._key, _REDACTED)
 
     async def _request_json(self, method: str, path: str, log_path: str, **kwargs) -> dict:
-        url = self.base_url + path
-        try:
-            async with aiohttp.ClientSession(timeout=self.timeout) as session:
-                # 禁止跟随重定向：查单的 key 在查询串里，若网关（或被劫持的域名）返回 3xx，跟随会把 key 带到别的主机
-                async with session.request(method, url, allow_redirects=False, **kwargs) as resp:
-                    status = resp.status
-                    body = await resp.text()
-        except Exception as e:  # noqa: BLE001
-            # aiohttp 异常文本常含完整 URL（查单时带 key），只记录异常类型名，并用 from None 切断异常链
-            LOGGER.warning(f"易支付请求失败 {method} {log_path}: {type(e).__name__}")
-            raise PaymentGatewayError(f"易支付请求失败 {log_path}: {type(e).__name__}") from None
-        if status != 200:
-            LOGGER.warning(f"易支付 HTTP {status} {method} {log_path}")
-            raise PaymentGatewayError(f"易支付 HTTP {status} {log_path}")
-        try:
-            data = json.loads(body)
-        except ValueError:
-            snippet = self._redact(body[:200])
-            LOGGER.warning(f"易支付返回非 JSON {method} {log_path}: {snippet!r}")
-            raise PaymentGatewayError(f"易支付返回非 JSON {log_path}") from None
-        if not isinstance(data, dict):
-            raise PaymentGatewayError(f"易支付返回格式不对 {log_path}")
-        return data
+        return await request_json(self.base_url, self.timeout, method, path, log_path, self._redact, **kwargs)
 
     async def create_order(self, out_trade_no: str, pay_type: str, name: str, amount: Decimal,
                            notify_url: str, clientip: str, return_url: Optional[str] = None,

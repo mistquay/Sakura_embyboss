@@ -149,8 +149,8 @@ async def pay_create(_, call):
         started = await service.start_order(tg, int(product_id), pay_type)
     except service.OrderRefused as e:
         return await editMessage(call, f"⚠️ {e}", ikb([[('🔙 返回', 'pay:buy')]]))
-    except PaymentConfigError:
-        LOGGER.warning("下单失败：支付通道未配置完整")
+    except PaymentConfigError as e:  # 异常文本不含密钥
+        LOGGER.warning(f"下单失败：支付通道配置有误：{log_safe(e, 200)}")
         return await editMessage(call, '⚠️ 支付通道暂不可用，请联系管理员。', ikb([[('🔙 返回', 'pay:buy')]]))
     except (PaymentError, ValueError) as e:
         LOGGER.warning(f"下单失败 tg={tg}: {type(e).__name__}: {log_safe(e, 200)}")

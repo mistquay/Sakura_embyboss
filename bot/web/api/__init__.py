@@ -18,7 +18,7 @@ from bot import bot_token, LOGGER
 emby_api_route = APIRouter(prefix="/emby", tags=["对接Emby的接口"])
 user_api_route = APIRouter(prefix="/user", tags=["对接用户信息的接口"])
 auth_api_route = APIRouter(prefix="/auth", tags=["用户认证接口"])
-# 易支付回调：网关不知道 bot token，不挂 verify_token，靠商户密钥验签；反代只放行 /pay/notify
+# 易支付回调：网关不知道 bot token，不挂 verify_token，靠验签（V2 平台公钥 RSA / V1 商户密钥 MD5）；反代只放行 /pay/notify
 pay_api_route = APIRouter(prefix="/pay", tags=["支付回调"])
 
 async def verify_token(request: Request):

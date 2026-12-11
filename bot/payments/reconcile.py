@@ -20,9 +20,8 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from bot import LOGGER
-from bot.payments import service
+from bot.payments import gateways, service
 from bot.payments.base import PaymentConfigError, PaymentGateway, log_safe
-from bot.payments.epay_gateway import EpayGateway
 from bot.sql_helper import sql_pay_order
 from bot.sql_helper.sql_pay import ACTION_REGISTER, STATUS_EXPIRED, STATUS_PENDING, PayOrder
 
@@ -112,7 +111,7 @@ async def reconcile_once(gateway: Optional[PaymentGateway] = None, now: Optional
     _running = True
     try:
         try:
-            gateway = gateway or EpayGateway.from_config(pay)
+            gateway = gateway or gateways.from_config(pay)
         except PaymentConfigError as e:
             LOGGER.warning(f"支付对账跳过：{log_safe(e, 200)}")
             stats.skipped = "config"

@@ -14,9 +14,8 @@ from pyrogram.helpers import ikb
 from bot import LOGGER, api, bot, owners, prefixes, save_config
 from bot.func_helper.filters import admins_on_filter, owner_filter
 from bot.func_helper.msg_utils import callAnswer, callListen, editMessage, sendMessage
-from bot.payments import reconcile, service
-from bot.payments.base import log_safe
-from bot.payments.epay_gateway import EpayGateway
+from bot.payments import gateways, reconcile, service
+from bot.payments.base import PaymentConfigError, log_safe
 from bot.payments.qr_messages import PAY_TYPE_NAMES
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay_order
@@ -42,15 +41,35 @@ def _settings_text() -> str:
     except Exception:  # noqa: BLE001
         notify = "未配置"
     warn = "" if api.status else "\n\n⚠️ config.json 里 api.status 未打开，回调地址收不到通知，只能靠每 2 分钟的对账补单。"
+    problem = _config_problem(pay) if pay.gateway_ready() else None
+    if problem:
+        warn += f"\n\n⚠️ {problem}"
+    if pay.is_v2():
+        keys = (f"· 商户私钥 | {'已配置' if pay.merchant_private_key_value() else '未配置'}\n"
+                f"· 平台公钥 | {'已配置' if pay.platform_public_key_value() else '未配置'}\n")
+    else:
+        keys = f"· 商户密钥 | {'已配置' if pay.key_value() else '未配置'}\n"
     return (f"💳 **支付设置**\n\n"
             f"· 总开关 | {'✅ 开' if pay.status else '❎ 关'}\n"
             f"· 订单有效 | {pay.order_expire_minutes} 分钟\n"
             f"· 支付方式 | {types}\n\n"
             f"以下只读，改 config.json 的 pay 段后重启：\n"
+            f"· 接口版本 | {gateways.version_label(pay)}\n"
             f"· 网关地址 | `{pay.gateway_url or '未配置'}`\n"
             f"· 商户号 | `{pay.pid or '未配置'}`\n"
-            f"· 商户密钥 | {'已配置' if pay.key_value() else '未配置'}\n"
+            f"{keys}"
             f"· 回调地址 | `{notify}`{warn}")
+
+
+def _config_problem(pay):
+    """试着按配置构造网关（解析密钥），返回可展示的问题描述；没问题返回 None。提示文字不含密钥内容。"""
+    try:
+        gateways.from_config(pay)
+    except PaymentConfigError as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001
+        return f"支付配置有误：{type(e).__name__}"
+    return None
 
 
 def _settings_ikb():
@@ -74,7 +93,11 @@ async def paycfg_toggle(_, call):
     pay = service.pay_config()
     if not pay.status:
         if not pay.gateway_ready():
-            return await callAnswer(call, '网关地址、商户号、密钥、回调域名没配齐，不能打开。请先改 config.json 并重启。', True)
+            keys = '商户私钥、平台公钥' if pay.is_v2() else '商户密钥'
+            return await callAnswer(call, f'网关地址、商户号、{keys}、回调域名没配齐，不能打开。请先改 config.json 并重启。', True)
+        problem = _config_problem(pay)
+        if problem:
+            return await callAnswer(call, short(f'{problem}。请改 config.json 并重启。', 190), True)
         if not pay.pay_types:
             return await callAnswer(call, '至少要开一种支付方式。', True)
     pay.status = not pay.status
@@ -279,11 +302,11 @@ async def payo_gateway_query(_, call):
     if not pay.gateway_ready():
         return await callAnswer(call, '支付通道未配置完整。', True)
     try:
-        q = await EpayGateway.from_config(pay).query_order(no)
+        q = await gateways.from_config(pay).query_order(no)
     except Exception as e:  # noqa: BLE001  异常文本已脱敏（不含密钥）
         return await callAnswer(call, f'查单失败：{type(e).__name__}', True)
     await callAnswer(call, (f"网关：{'已支付' if q.paid else '未支付'}\n金额：{q.money}\n流水：{q.trade_no or '-'}\n"
-                            f"商户号：{q.raw.get('pid', '-')}\n（只看不改；确认已付但系统没到账时由 owner 手动补单）"), True)
+                            f"商户号：{q.raw.get('pid') or ('返回不含（已验签）' if pay.is_v2() else '-')}\n（只看不改；确认已付但系统没到账时由 owner 手动补单）"), True)
 
 
 @bot.on_callback_query(filters.regex(rf'^payo:rt:{NO_RE}$') & admins_on_filter)

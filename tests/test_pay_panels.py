@@ -11,15 +11,18 @@ import pytest
 from pyrogram.types import CallbackQuery, User
 
 import bot
-from bot.payments import qr_messages, service
+from bot.payments import gateways, qr_messages, service
 from bot.payments.textfit import CAPTION_LIMIT, tg_len
 from conftest import FakeGateway, add_product, add_user, get_user, make_pay, run
+from epay_v2_keys import MERCHANT_PRIVATE_PKCS8, MERCHANT_PUBLIC, PLATFORM_PUBLIC
+from pydantic import SecretStr
 
 from bot.modules.panel import pay_admin_panel as pa  # noqa: E402
 from bot.modules.panel import pay_panel as pp  # noqa: E402
 from bot.modules.panel import pay_product_panel as ppp  # noqa: E402
 
 OWNER, ADMIN, USER = 1, 9, 500
+REAL_FROM_CONFIG = gateways.from_config  # ui 夹具会把它换成假网关
 
 
 class Reply:
@@ -83,9 +86,7 @@ def ui(monkeypatch, db, pay, gateway):
             monkeypatch.setattr(mod, "callListen", rec.listen)
         if hasattr(mod, "sendMessage"):
             monkeypatch.setattr(mod, "sendMessage", rec.send)
-    fake_epay = types.SimpleNamespace(from_config=lambda cfg: gateway)
-    monkeypatch.setattr(service, "EpayGateway", fake_epay)
-    monkeypatch.setattr(pa, "EpayGateway", fake_epay)
+    monkeypatch.setattr(gateways, "from_config", lambda cfg, **kw: gateway)
     saves = []
     monkeypatch.setattr(pa, "save_config", lambda: saves.append(1))
     qr = QrClient()
@@ -221,6 +222,36 @@ def test_admin_cannot_use_owner_buttons(ui, db, monkeypatch):
 
 
 # ---------- 支付设置（owner） ----------
+
+def test_owner_pay_settings_v2(ui, monkeypatch):
+    def v2(**over):
+        data = dict(status=False, version="v2", key=None, merchant_private_key=SecretStr(MERCHANT_PRIVATE_PKCS8),
+                    platform_public_key=SecretStr(PLATFORM_PUBLIC))
+        data.update(over)
+        return make_pay(**data)
+
+    monkeypatch.setattr(gateways, "from_config", REAL_FROM_CONFIG)
+    monkeypatch.setattr(bot, "pay", v2(platform_public_key=None))
+    click(OWNER, "paycfg:st")
+    assert bot.pay.status is False and "平台公钥" in ui.last("answer")[1]
+    click(OWNER, "paycfg:m")
+    text = ui.last("edit")[1]
+    assert "V2" in text and "商户私钥 | 已配置" in text and "平台公钥 | 未配置" in text and "商户密钥" not in text
+    # 平台公钥误填成商户公钥：面板提示，打不开总开关
+    monkeypatch.setattr(bot, "pay", v2(platform_public_key=SecretStr(MERCHANT_PUBLIC)))
+    click(OWNER, "paycfg:m")
+    assert "商户公钥" in ui.last("edit")[1]
+    click(OWNER, "paycfg:st")
+    assert bot.pay.status is False and "商户公钥" in ui.last("answer")[1]
+    monkeypatch.setattr(bot, "pay", v2())
+    click(OWNER, "paycfg:m")
+    text = ui.last("edit")[1]
+    assert "平台公钥 | 已配置" in text and "⚠️" not in text
+    for secret in (MERCHANT_PRIVATE_PKCS8, PLATFORM_PUBLIC, MERCHANT_PRIVATE_PKCS8[30:60], PLATFORM_PUBLIC[40:70]):
+        assert secret not in text
+    click(OWNER, "paycfg:st")
+    assert bot.pay.status is True
+
 
 def test_owner_pay_settings(ui, monkeypatch):
     monkeypatch.setattr(bot, "pay", make_pay(status=False, gateway_url=None))

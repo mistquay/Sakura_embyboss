@@ -1,6 +1,6 @@
 import json
 import os
-from pydantic import BaseModel, Field, SecretStr, field_serializer, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_serializer, field_validator, model_validator
 from typing import Dict, List, Optional, Union
 
 # 嵌套式的数据设计，规范数据 config.json
@@ -144,25 +144,71 @@ class RedEnvelope(BaseModel):
 PAY_TYPE_CHOICES = ("alipay", "wxpay")
 
 
+PAY_VERSIONS = ("v1", "v2")
+_PAY_SECRET_FIELDS = ("key", "merchant_private_key", "platform_public_key")
+
+
 class Pay(BaseModel):
     """
-    付费商品（易支付 V1）配置。商品本身存数据库，这里只放收款通道和运营开关。
-    key 只写在 config.json：repr/str/日志里显示为 **********，只有写回 config.json（mode="json"）时还原明文。
+    付费商品（易支付）配置。商品本身存数据库，这里只放收款通道和运营开关。
+    version：v2（RSA，默认）或 v1（MD5，保留可选）。没写 version 时：配了 V2 密钥 → v2；只配了 V1 的 key → v1（保持
+    老配置照常工作）；都没配 → v2（待配置）。
+    key / merchant_private_key / platform_public_key 只写在 config.json：repr/str/日志里显示为 **********，
+    只有写回 config.json（mode="json"）时还原明文。私钥和公钥接受单行 Base64，也接受完整 PEM。
     """
     status: bool = False  # 总开关，默认关闭：不显示购买按钮、对账任务空转
-    gateway_url: Optional[str] = None  # 易支付站点根地址（https://...），下单拼 /mapi.php，查单拼 /api.php
+    version: str = "v2"  # 易支付接口版本：v2（RSA 签名）/ v1（MD5 签名）
+    gateway_url: Optional[str] = None  # 易支付站点根地址（https://...）。V2 拼 /api/pay/create、/api/pay/query；V1 拼 /mapi.php、/api.php
     pid: Optional[str] = None  # 商户号
-    key: Optional[SecretStr] = None  # 商户密钥
+    key: Optional[SecretStr] = None  # V1 商户密钥（MD5）
+    merchant_private_key: Optional[SecretStr] = None  # V2 商户私钥（商户后台生成的 RSA 密钥对里的私钥）
+    platform_public_key: Optional[SecretStr] = None  # V2 平台公钥（商户后台 API 信息页显示的平台公钥）
     notify_domain: Optional[str] = None  # 公网 HTTPS 回调域名，回调地址为 https://<域名>/pay/notify
     order_expire_minutes: int = 15  # 订单有效分钟
     pay_types: List[str] = Field(default_factory=lambda: list(PAY_TYPE_CHOICES))  # 可用支付方式
     clientip: str = "127.0.0.1"  # 下单时上报给网关的用户 IP（Telegram 拿不到真实 IP）
 
-    @field_validator("key", mode="before")
+    @model_validator(mode="before")
+    @classmethod
+    def _infer_version(cls, data):
+        """老配置没有 version 字段：按配了哪种密钥决定，不让已上线的 V1 配置在升级后失效。"""
+        if not isinstance(data, dict):
+            return data
+        v = data.get("version")
+        if v is not None and not (isinstance(v, str) and v.strip() == ""):
+            return data
+
+        def filled(name):
+            value = data.get(name)
+            if isinstance(value, SecretStr):
+                value = value.get_secret_value()
+            return isinstance(value, str) and value.strip() != ""
+
+        data = dict(data)
+        if filled("merchant_private_key") or filled("platform_public_key"):
+            data["version"] = "v2"
+        elif filled("key"):
+            data["version"] = "v1"
+        else:
+            data["version"] = "v2"
+        return data
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _check_version(cls, v):
+        text = str(v).strip().lower() if v is not None else ""
+        if text not in PAY_VERSIONS:
+            raise ValueError(f"pay.version 只能是 v1 或 v2，当前: {v!r}")
+        return text
+
+    @field_validator(*_PAY_SECRET_FIELDS, mode="before")
     @classmethod
     def _empty_key_to_none(cls, v):
-        if isinstance(v, str) and v.strip() == "":
-            return None
+        if isinstance(v, SecretStr):
+            v = v.get_secret_value()
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
         return v
 
     @field_validator("pid", mode="before")
@@ -190,16 +236,31 @@ class Pay(BaseModel):
                 result.append(item)
         return result
 
-    @field_serializer("key", when_used="json")
+    @field_serializer(*_PAY_SECRET_FIELDS, when_used="json")
     def _dump_key(self, v: Optional[SecretStr]):
         return v.get_secret_value() if v is not None else None
 
     def key_value(self) -> Optional[str]:
         return self.key.get_secret_value() if self.key is not None else None
 
+    def merchant_private_key_value(self) -> Optional[str]:
+        return self.merchant_private_key.get_secret_value() if self.merchant_private_key is not None else None
+
+    def platform_public_key_value(self) -> Optional[str]:
+        return self.platform_public_key.get_secret_value() if self.platform_public_key is not None else None
+
+    def is_v2(self) -> bool:
+        return self.version == "v2"
+
+    def credentials_ready(self) -> bool:
+        """当前版本需要的密钥是否都已填写（只看有没有，不校验格式）。"""
+        if self.is_v2():
+            return bool(self.merchant_private_key_value() and self.platform_public_key_value())
+        return bool(self.key_value())
+
     def gateway_ready(self) -> bool:
-        """网关地址、商户号、密钥、回调域名是否都已配置。"""
-        return bool(self.gateway_url and self.pid and self.key_value() and self.notify_domain)
+        """网关地址、商户号、当前版本的密钥、回调域名是否都已配置。"""
+        return bool(self.gateway_url and self.pid and self.credentials_ready() and self.notify_domain)
 
 
 class XserverChannels(BaseModel):
@@ -366,7 +427,7 @@ class Config(BaseModel):
 
     def save_config(self):
         with open("config.json", "w", encoding="utf-8") as f:
-            # mode="json"：pay.key（SecretStr）按字段序列化器写回明文，其他字段与原 model_dump() 输出一致
+            # mode="json"：pay 的 key / merchant_private_key / platform_public_key（SecretStr）按字段序列化器写回明文，其他字段与原 model_dump() 输出一致
             json.dump(self.model_dump(mode="json"), f, indent=4, ensure_ascii=False)
 
 

@@ -22,7 +22,8 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Tuple
 
 from bot import LOGGER
 from bot.payments.base import CreateResult, PaymentConfigError, PaymentError, PaymentGateway, log_safe
-from bot.payments.epay_gateway import PAY_TYPES, EpayGateway
+from bot.payments import gateways
+from bot.payments.epay_gateway import PAY_TYPES
 from bot.sql_helper import Session
 from bot.sql_helper import sql_pay, sql_pay_order
 from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, KIND_ANY, KIND_REGISTER, KIND_RENEW,
@@ -284,7 +285,7 @@ async def start_order(tg: int, product_id: int, pay_type: str,
     if not pay.gateway_ready():
         raise PaymentConfigError("支付通道未配置完整")
     notify_url = build_notify_url(pay.notify_domain)
-    gateway = gateway or EpayGateway.from_config(pay)
+    gateway = gateway or gateways.from_config(pay)
 
     async with _order_lock(tg):
         now = datetime.now()
@@ -409,17 +410,23 @@ async def handle_paid(out_trade_no: str, trade_no: Optional[str], money: Any, pa
 
 
 async def confirm_by_query(out_trade_no: str, gateway: Optional[PaymentGateway] = None) -> str:
-    """主动查单：已支付、pid 与配置一致、金额与订单一致才走 handle_paid(reconcile)。查单异常向上抛。"""
+    """
+    主动查单：已支付、pid 与配置一致、金额与订单一致才走 handle_paid(reconcile)。查单异常向上抛。
+    pid：V1 查单返回必须带 pid 且一致。V2 文档里查单返回没有 pid：请求用本商户私钥签名并带本商户号、经 HTTPS 发给网关，
+    返回经平台公钥验签、订单号必须一致，所以 V2 返回不带 pid 时放行，带了就必须一致。
+    """
     pay = pay_config()
     order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
     if order is None:
         return RESULT_NOT_FOUND
-    gateway = gateway or EpayGateway.from_config(pay)
+    gateway = gateway or gateways.from_config(pay)
     q = await gateway.query_order(out_trade_no)
     if not q.paid:
         return RESULT_NOT_PAID
     returned_pid = q.raw.get("pid")
-    if returned_pid is None or str(returned_pid) != str(pay.pid):
+    if returned_pid is None and getattr(gateway, "response_signed", False):
+        pass
+    elif returned_pid is None or str(returned_pid) != str(pay.pid):
         LOGGER.warning(f"查单返回 pid 与配置不符，不改订单 out_trade_no={log_safe(out_trade_no)} pid={returned_pid!r}")
         return RESULT_PID_MISMATCH
     if q.money is None or q.money != order.amount:

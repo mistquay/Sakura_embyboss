@@ -130,8 +130,11 @@
   },
   "pay": {
     "status": false,
+    "version": "v2",
     "gateway_url": "https://pay.example.com/",
     "pid": "1000",
+    "merchant_private_key": "",
+    "platform_public_key": "",
     "key": "",
     "notify_domain": "bot.example.com",
     "order_expire_minutes": 15,
