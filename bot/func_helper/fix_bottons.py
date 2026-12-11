@@ -419,11 +419,12 @@ register_code_ikb = ikb([[('🎟️ 注册', 'create'), ('⭕ 取消', 'closeit'
 dp_g_ikb = ikb([[("🈺 ╰(￣ω￣ｏ)", "t.me/Aaaaa_su", "url")]])
 
 
-async def cr_kk_ikb(uid, first):
+async def cr_kk_ikb(uid, first, exact=False):
+    """exact=True：用户 /myinfo 看自己，只按 TG 主键查；管理员 /kk 保持原查法。"""
     text = ''
     text1 = ''
     keyboard = []
-    data = await members_info(uid)
+    data = await members_info(uid, exact=exact)
     if data is None:
         text += f'**· 🆔 TG** ：[{first}](tg://user?id={uid}) [`{uid}`]\n数据库中没有此ID。ta 还没有私聊过我'
     else:

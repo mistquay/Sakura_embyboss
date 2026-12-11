@@ -4,7 +4,7 @@ from typing import List, Set
 
 from bot import partition_libs, bot, LOGGER
 from bot.func_helper.emby import emby
-from bot.sql_helper.sql_emby import sql_get_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.sql_helper.sql_partition import (
     sql_get_active_grants_for_users,
     sql_get_expired_grants,
@@ -33,7 +33,7 @@ async def check_partition_access():
     processed_ids: List[int] = []
 
     for tg_id, grants in by_user.items():
-        emby_row = sql_get_emby(tg=tg_id)
+        emby_row = sql_get_emby_by_tg(tg_id)
         if not emby_row or not emby_row.embyid:
             processed_ids.extend([g.id for g in grants])
             continue

@@ -188,8 +188,8 @@ def buy_visible(user) -> bool:
 
 
 def _get_user(tg: int):
-    from bot.sql_helper.sql_emby import sql_get_emby
-    return sql_get_emby(tg=tg)
+    from bot.sql_helper.sql_emby import sql_get_emby_by_tg
+    return sql_get_emby_by_tg(tg)
 
 
 def _register_slots_left() -> int:

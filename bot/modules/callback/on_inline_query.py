@@ -12,7 +12,7 @@ from bot.func_helper.filters import user_in_group_on_filter
 from pyrogram.types import (InlineQueryResultArticle, InputTextMessageContent,
                             InlineKeyboardMarkup, InlineKeyboardButton, InlineQuery, ChosenInlineResult)
 from bot.func_helper.emby import emby
-from bot.sql_helper.sql_emby import sql_get_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from pyrogram.errors import BadRequest
 from bot.func_helper.msg_utils import callAnswer
 
@@ -34,7 +34,7 @@ async def find_sth_media(_, inline_query: InlineQuery):
                                              is_personal=True,
                                              switch_pm_parameter='start')
 
-        e = sql_get_emby(tg=inline_query.from_user.id)
+        e = sql_get_emby_by_tg(inline_query.from_user.id)
 
         if not e or not e.embyid:
             results = [InlineQueryResultArticle(
@@ -103,7 +103,7 @@ async def favorite_item(_, call):
     # 条目 ID 原样取冒号后的全部内容（FYMS 的 ID 可能带横线等字符）；收藏到的是点击者自己的账户
     item_id = call.data.split(':', 1)[1]
     try:
-        e = sql_get_emby(call.from_user.id).embyid
+        e = sql_get_emby_by_tg(call.from_user.id).embyid
         success, title = await asyncio.gather(emby.add_favorite_items(emby_id=e, item_id=item_id),
                                               emby.item_id_name(emby_id=e, item_id=item_id))
         if success:

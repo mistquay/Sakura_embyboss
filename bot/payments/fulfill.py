@@ -29,8 +29,8 @@ from bot.sql_helper.sql_pay_order import MANUAL_HAS_ACCOUNT, MANUAL_NO_ACCOUNT, 
 
 
 def _get_user(tg: int):
-    from bot.sql_helper.sql_emby import sql_get_emby
-    return sql_get_emby(tg=tg)
+    from bot.sql_helper.sql_emby import sql_get_emby_by_tg
+    return sql_get_emby_by_tg(tg)
 
 
 async def _enable_emby(embyid: str) -> bool:

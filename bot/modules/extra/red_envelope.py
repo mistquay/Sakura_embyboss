@@ -20,7 +20,7 @@ from bot.func_helper.fix_bottons import users_iv_button
 from bot.func_helper.msg_utils import sendPhoto, sendMessage, callAnswer, editMessage
 from bot.func_helper.utils import pwd_create, judge_admins, get_users, cache
 from bot.sql_helper import Session
-from bot.sql_helper.sql_emby import Emby, sql_get_emby, sql_update_emby
+from bot.sql_helper.sql_emby import Emby, sql_update_emby, sql_get_emby_by_tg
 from bot.ranks_helper.ranks_draw import RanksDraw
 from bot.schemas import Yulv, MAX_INT_VALUE, MIN_INT_VALUE
 
@@ -234,7 +234,7 @@ async def grab_red_envelope(_, call):
         )
 
     # 验证用户资格
-    e = sql_get_emby(tg=call.from_user.id)
+    e = sql_get_emby_by_tg(call.from_user.id)
     if not e:
         return await callAnswer(call, "你还未私聊bot! 数据库没有你.", True)
 
@@ -315,7 +315,7 @@ async def verify_red_envelope_sender(msg, money, is_private=False):
         tuple: (验证是否通过, 发送者名称, 错误信息)
     """
     if not msg.sender_chat:
-        e = sql_get_emby(tg=msg.from_user.id)
+        e = sql_get_emby_by_tg(msg.from_user.id)
         conditions = [
             e,  # 用户存在
             e.iv >= money if e else False,  # 余额充足
@@ -408,7 +408,7 @@ async def s_rank(_, msg):
     await msg.delete()
     sender = None
     if not msg.sender_chat:
-        e = sql_get_emby(tg=msg.from_user.id)
+        e = sql_get_emby_by_tg(msg.from_user.id)
         if judge_admins(msg.from_user.id):
             sender = msg.from_user.id
         elif not e or e.iv < _open.srank_cost:

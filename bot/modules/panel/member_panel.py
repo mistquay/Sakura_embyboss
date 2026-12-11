@@ -55,7 +55,7 @@ async def create_user(_, call, stats, paid_order=None):
         await msg.reply(f'⚠️ 输入格式错误\n\n`{msg.text}`\n **会话已结束！**')
     else:
         async with get_user_lock(call.from_user.id):
-            current = sql_get_emby(tg=call.from_user.id)
+            current = sql_get_emby_by_tg(call.from_user.id)
             if not current:
                 return await msg.reply('⚠️ 数据库没有你，请重新 /start录入')
             if current.embyid:
@@ -100,7 +100,7 @@ async def create_user(_, call, stats, paid_order=None):
 # 键盘中转
 @bot.on_callback_query(filters.regex('members'))
 async def members(_, call):
-    data = await members_info(tg=call.from_user.id)
+    data = await members_info(tg=call.from_user.id, exact=True)
     if not data:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
     await callAnswer(call, f"✅ 用户界面")
@@ -111,7 +111,7 @@ async def members(_, call):
            f"**· 🍒 积分{sakura_b}** | {us}\n" \
            f"**· 💠 账号名称** | [{name}](tg://user?id={call.from_user.id})\n" \
            f"**· 🚨 到期时间** | {ex}"
-    buy = buy_visible(sql_get_emby(call.from_user.id))
+    buy = buy_visible(sql_get_emby_by_tg(call.from_user.id))
     if not embyid:
         is_admin = judge_admins(call.from_user.id)
         await editMessage(call, text, members_ikb(is_admin, False, buy))
@@ -137,7 +137,7 @@ async def create(_, call):
         return await callAnswer(call, '⚠️ 你已有注册任务正在排队或处理中，请稍后。', True)
 
     async with get_user_lock(call.from_user.id):
-        e = sql_get_emby(tg=call.from_user.id)
+        e = sql_get_emby_by_tg(call.from_user.id)
         if not e:
             return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
 
@@ -215,7 +215,7 @@ async def change_tg(_, call):
         return
     except (IndexError, ValueError):
         pass
-    d = sql_get_emby(tg=call.from_user.id)
+    d = sql_get_emby_by_tg(call.from_user.id)
     if not d:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
     if d.embyid:
@@ -319,7 +319,7 @@ async def change_tg(_, call):
 
 @bot.on_callback_query(filters.regex('bindtg') & user_in_group_on_filter)
 async def bind_tg(_, call):
-    d = sql_get_emby(tg=call.from_user.id)
+    d = sql_get_emby_by_tg(call.from_user.id)
     if d is not None and d.embyid is not None:
         return await callAnswer(call, '⚖️ 您已经拥有账户，请不要钻空子', True)
     await callAnswer(call, '⚖️ 将账户绑定TG')
@@ -458,7 +458,7 @@ async def del_emby(_, call):
 # 重置密码为空密码
 @bot.on_callback_query(filters.regex('reset'))
 async def reset(_, call):
-    e = sql_get_emby(tg=call.from_user.id)
+    e = sql_get_emby_by_tg(call.from_user.id)
     if e is None:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
     if e.embyid is None:
@@ -677,7 +677,7 @@ async def do_store(_, call):
 
 @bot.on_callback_query(filters.regex('store-reborn'))
 async def do_store_reborn(_, call):
-    e = sql_get_emby(tg=call.from_user.id)
+    e = sql_get_emby_by_tg(call.from_user.id)
     if not e:
         return
     if not e.embyid or not e.name:
@@ -711,7 +711,7 @@ async def do_store_reborn(_, call):
 @bot.on_callback_query(filters.regex('store-whitelist'))
 async def do_store_whitelist(_, call):
     if _open.whitelist:
-        e = sql_get_emby(tg=call.from_user.id)
+        e = sql_get_emby_by_tg(call.from_user.id)
         if e is None:
             return
         if not e.embyid or not e.name:
@@ -733,7 +733,7 @@ async def do_store_whitelist(_, call):
 @bot.on_callback_query(filters.regex('store-invite'))
 async def do_store_invite(_, call):
     if _open.invite:
-        e = sql_get_emby(tg=call.from_user.id)
+        e = sql_get_emby_by_tg(call.from_user.id)
         if not e:
             return
         # 用户等级为 a（白名单） b(普通用户) c(已禁用) d（未注册用户）
@@ -809,7 +809,7 @@ async def my_favorite(_, call):
     else:
         page = int(call.data.split(':')[1])
         await callAnswer(call, f'🔍 打开第{page}页')
-    get_emby = sql_get_emby(tg=call.from_user.id)
+    get_emby = sql_get_emby_by_tg(call.from_user.id)
     if get_emby is None:
         return await callAnswer(call, '您还没有Emby账户', True)
     limit = 10
@@ -841,7 +841,7 @@ async def my_favorite(_, call):
     await editMessage(call, text, buttons=keyboard)
 @bot.on_callback_query(filters.regex('my_devices'))
 async def my_devices(_, call):
-    get_emby = sql_get_emby(tg=call.from_user.id)
+    get_emby = sql_get_emby_by_tg(call.from_user.id)
     if get_emby is None:
         return await callAnswer(call, '您还没有Emby账户', True)
     success, result = await emby.get_emby_userip(emby_id=get_emby.embyid)

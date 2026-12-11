@@ -97,7 +97,7 @@ def env(monkeypatch, db):
     """导入真实的 member_panel / admin_panel / fix_bottons / on_inline_query / create，把 Emby 客户端和重依赖换成桩。"""
     fake = FakeEmby()
     for k, v in dict(emby_line="line", sakura_b="花币", ranks=SimpleNamespace(logo="SAKURA"), bot_name="testbot",
-                     schedall=SimpleNamespace(), chanel="ch", main_group="grp", extra_emby_libs=[], tz_id=[],
+                     schedall=SimpleNamespace(low_activity=False, check_ex=True), chanel="ch", main_group="grp", extra_emby_libs=[], tz_id=[],
                      tz_ad="", tz_api="", tz_version="", tz_username="", tz_password="", auto_update=SimpleNamespace(),
                      fuxx_pitao=False, moviepilot=SimpleNamespace(status=False), red_envelope=SimpleNamespace(),
                      bot_photo="photo", emby_url="http://emby.example", emby_api="k", emby_block=["隐藏库"]).items():
@@ -353,3 +353,101 @@ def test_lookup_is_by_tg_only_not_name(env):
     click(env, USER, "delemby")
     assert env.emby.deleted == [UUID]
     assert get_user(USER).embyid is None and get_user(OTHER).embyid == OTHER_UUID
+
+
+# ---------- 自助操作一律按 TG 主键查自己的账号 ----------
+
+def test_no_self_lookup_uses_or_matching_sql_get_emby():
+    """凡是以点击者 / 发消息者身份查自己账号的地方都不该用 sql_get_emby（会 OR 匹配 name / embyid）。"""
+    import re
+    pat = re.compile(r'sql_get_emby\(\s*(tg\s*=\s*)?\w+\.from_user\.id')
+    hits = []
+    for path in (ROOT / "bot").rglob("*.py"):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if pat.search(line):
+                hits.append(f"{path.relative_to(ROOT)}:{n}")
+    assert hits == []
+
+
+def test_sql_get_emby_by_tg_ignores_name_and_embyid(env):
+    from bot.sql_helper.sql_emby import Emby, sql_get_emby, sql_get_emby_by_embyid, sql_get_emby_by_tg, \
+        sql_update_emby
+    add_user(OTHER, embyid=OTHER_UUID, lv="b")
+    sql_update_emby(Emby.tg == OTHER, name=str(USER))
+    assert sql_get_emby(USER).tg == OTHER  # 旧查法：用户本人还没登记时直接拿到别人的行
+    assert sql_get_emby_by_tg(USER) is None
+    add_user(USER, embyid=UUID, lv="b")
+    assert sql_get_emby_by_tg(USER).embyid == UUID
+    assert sql_get_emby_by_embyid(UUID).tg == USER and sql_get_emby_by_embyid(None) is None
+
+
+def _name_collision():
+    """OTHER（tg 更小）的 Emby 名正好是 USER 的 TG 号。"""
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(OTHER, embyid=OTHER_UUID, lv="b")
+    sql_update_emby(Emby.tg == OTHER, name=str(USER))
+    add_user(USER, embyid=UUID, lv="b")
+
+
+def test_self_service_uses_own_account_on_name_collision(env, monkeypatch):
+    _name_collision()
+    # 收藏
+    item = "a1b2c3d4-0000-4000-8000-000000000001"
+    click(env, USER, f"favorited:{item}")
+    assert env.emby.favorited == [(UUID, item)]
+    # 我的收藏
+    seen = []
+
+    async def favs(emby_id, start_index, limit):
+        seen.append(emby_id)
+        return {"Items": [], "TotalRecordCount": 0}
+
+    async def page_ikb(*a, **k):
+        return None
+
+    env.emby.get_favorite_items = favs
+    monkeypatch.setattr(env.mp, "favorites_page_ikb", page_ikb)
+    assert click(env, USER, "my_favorites") == "my_favorite"
+    assert seen == [UUID]
+    # 个人资料（/start 面板、/myinfo 用的 members_info）
+    utils = sys.modules["bot.func_helper.utils"]
+    info = run(utils.members_info(tg=USER, exact=True))
+    assert info is not None and info[4] == UUID
+    assert run(utils.members_info(tg=USER))[4] == OTHER_UUID  # 管理员 /kk 保持原查法
+
+
+# ---------- uinfo：不能对其他管理员出手 ----------
+
+def _uinfo_env(env, monkeypatch):
+    changed = []
+
+    async def change_policy(emby_id, disable=False):
+        changed.append((emby_id, disable))
+        return True
+
+    async def edit_markup(self, reply_markup=None):
+        return True
+
+    env.emby.emby_change_policy = change_policy
+    monkeypatch.setattr(Message, "edit_reply_markup", edit_markup)
+    return changed
+
+
+def test_uinfo_cannot_touch_other_admins(env, monkeypatch):
+    changed = _uinfo_env(env, monkeypatch)
+    owner_uuid = "aaaaaaaa-1111-4111-8111-000000000001"
+    admin_uuid = "bbbbbbbb-2222-4222-8222-000000000002"
+    add_user(OWNER, embyid=owner_uuid, lv="a")
+    add_user(ADMIN, embyid=admin_uuid, lv="b")
+    for data in (f"uinfo_disable-{owner_uuid}", f"uinfo_delete-{owner_uuid}", f"uinfo_delete_confirm-{owner_uuid}"):
+        click(env, ADMIN, data)
+        assert "不可以对bot管理员出手" in env.ui.last("answer")[1]
+    click(env, OWNER, f"uinfo_disable-{admin_uuid}")  # 和 kk 一样，owner 也不能动其他管理员
+    assert "不可以对bot管理员出手" in env.ui.last("answer")[1]
+    assert changed == [] and env.emby.deleted == []
+    assert get_user(OWNER).embyid == owner_uuid and get_user(ADMIN).lv == "b"
+    # 自己的账户可以
+    click(env, ADMIN, f"uinfo_disable-{admin_uuid}")
+    assert changed == [(admin_uuid, True)] and get_user(ADMIN).lv == "c"
+    click(env, ADMIN, f"uinfo_enable-{admin_uuid}")
+    assert changed[-1] == (admin_uuid, False)

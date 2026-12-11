@@ -14,7 +14,7 @@ from datetime import datetime
 from bot import bot, LOGGER
 from bot.func_helper.xserver import (enabled_servers, get_service,
                                      notify_xserver_deleted)
-from bot.sql_helper.sql_emby import sql_get_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.sql_helper.sql_xserver import (xacc_all, xacc_delete, xacc_expired_rows,
                                         xacc_update, xquota_give, POOL_MAIN)
 
@@ -80,7 +80,7 @@ async def _cascade_pass(servers):
                 continue  # 未开号的资格行
             if (a.pool or POOL_MAIN) != POOL_MAIN:
                 continue  # open 池体验用户与主服无关
-            main = sql_get_emby(a.tg)
+            main = sql_get_emby_by_tg(a.tg)
             if main is None or not main.embyid:
                 await _purge(svc, xc, a, '主服账号清理后同步删除',
                              f'🧪 你的主服账号已被删除/清理，{xc.name} 体验账号 '

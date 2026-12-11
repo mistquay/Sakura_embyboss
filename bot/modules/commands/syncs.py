@@ -25,7 +25,7 @@ from bot import bot, prefixes, bot_photo, LOGGER, owners, group
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.utils import tem_deluser, split_long_message
-from bot.sql_helper.sql_emby import get_all_emby, Emby, sql_get_emby, sql_update_embys, sql_delete_emby, sql_update_emby
+from bot.sql_helper.sql_emby import get_all_emby, Emby, sql_get_emby, sql_update_embys, sql_delete_emby, sql_update_emby, sql_get_emby_by_tg
 from bot.func_helper.msg_utils import deleteMessage, sendMessage, sendPhoto
 from bot.sql_helper.sql_emby2 import sql_get_emby2
 from bot.sql_helper.sql_favorites import sql_update_favorites, EmbyFavorites
@@ -195,7 +195,7 @@ async def bindall_id(_, msg):
 @bot.on_message(filters.command('embyadmin', prefixes) & admins_on_filter)
 async def reload_admins(_, msg):
     await deleteMessage(msg)
-    e = sql_get_emby(tg=msg.from_user.id)
+    e = sql_get_emby_by_tg(msg.from_user.id)
     if e.embyid is not None:
         await emby.emby_change_policy(emby_id=e.embyid, admin=True)
         LOGGER.info(f"{msg.from_user.first_name} - {msg.from_user.id} 开启了 emby 后台")

@@ -28,7 +28,7 @@ from bot.func_helper.utils import pwd_create
 from bot.func_helper.xserver import (get_service, enabled_servers,
                                      notify_xserver_opened, notify_xserver_deleted)
 from bot.schemas import Xserver
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_add, xacc_update,
                                         xacc_delete, xquota_get, xquota_take, xquota_give,
                                         xquota_pool_used, xquota_pool_total,
@@ -212,7 +212,7 @@ async def xs_home_show(_, call, sid: str, answer: bool = True):
         await callAnswer(call, f'🧪 {xc.name}')
 
     tg = call.from_user.id
-    main = sql_get_emby(tg)
+    main = sql_get_emby_by_tg(tg)
     a = xacc_get(sid, tg)
     q = xquota_get(sid)
     pool = _pool_of(main)
@@ -282,7 +282,7 @@ async def _rollback(tg: int, sid: str, cost: int, paid_iv: bool,
         remote_ok = bool(svc and await svc.x_delete(embyid_created))
         ok = remote_ok and ok
     if paid_iv:
-        main = sql_get_emby(tg)
+        main = sql_get_emby_by_tg(tg)
         points_ok = bool(main and sql_update_emby(
             Emby.tg == tg, iv=int(main.iv or 0) + cost))
         ok = points_ok and ok
@@ -358,7 +358,7 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
     if svc is None:
         return False, '⚠️ 该服务器未开放'
 
-    main = sql_get_emby(tg)
+    main = sql_get_emby_by_tg(tg)
     if main is None:
         return False, '⚠️ 数据库没有你，请重新 /start录入'
     a = xacc_get(sid, tg)
@@ -475,7 +475,7 @@ async def xs_quick(_, call):
     if not xc.channels.main_user:
         return await callAnswer(call, '🚫 管理员已关闭主服一键开号', True)
     tg = call.from_user.id
-    main = sql_get_emby(tg)
+    main = sql_get_emby_by_tg(tg)
     if not main or not main.embyid:
         return await callAnswer(call, '💦 你在主服还没有账号，请走【单独开号】', True)
     if main.lv not in ('a', 'b'):
@@ -521,7 +521,7 @@ async def xs_quick_confirm(_, call):
     await callAnswer(call, '⏳ 正在创建账号')
     tg = call.from_user.id
     async with get_user_lock(tg):
-        main = sql_get_emby(tg)
+        main = sql_get_emby_by_tg(tg)
         if not main or not main.embyid:
             ok, out = False, '💦 你在主服还没有账号，请走【单独开号】'
         elif main.lv not in ('a', 'b'):
@@ -549,7 +549,7 @@ async def xs_create(_, call):
     xc = _xc_of(sid)
     if xc is None:
         return await callAnswer(call, '⚠️ 该服务器未开放', True)
-    main = sql_get_emby(call.from_user.id)
+    main = sql_get_emby_by_tg(call.from_user.id)
     a = xacc_get(sid, call.from_user.id)
     if main is None:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
@@ -594,7 +594,7 @@ async def xs_create(_, call):
                              f'· 最终用户名 | `{want_name}`\n'
                              f'· 当前状态 | 正在初始化账号与权限，请稍候...')
     async with get_user_lock(call.from_user.id):
-        current_main = sql_get_emby(call.from_user.id)
+        current_main = sql_get_emby_by_tg(call.from_user.id)
         current_a = xacc_get(sid, call.from_user.id)
         current_kind, current_cost = _eligibility(xc, current_main, current_a)
         current_days = _offer_days(xc, current_kind, current_a)

@@ -12,7 +12,7 @@ from bot.func_helper.fix_bottons import register_code_ikb
 from bot.func_helper.renew_rule import apply_renew
 from bot.func_helper.msg_utils import sendMessage, sendPhoto
 from bot.sql_helper.sql_code import Code
-from bot.sql_helper.sql_emby import sql_get_emby, Emby
+from bot.sql_helper.sql_emby import Emby, sql_get_emby_by_tg
 from bot.sql_helper import Session
 
 
@@ -149,7 +149,7 @@ async def rgs_code(_, msg, register_code):
 
 
     async with get_user_lock(msg.from_user.id):
-        data = sql_get_emby(tg=msg.from_user.id)
+        data = sql_get_emby_by_tg(msg.from_user.id)
         if not data:
             return await sendMessage(msg, "出错了，不确定您是否有资格使用，请先 /start")
 

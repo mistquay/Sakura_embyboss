@@ -3,7 +3,7 @@ from bot import bot, moviepilot, bot_photo, LOGGER, sakura_b
 from bot.func_helper.msg_utils import callAnswer, editMessage, sendMessage, sendPhoto, callListen
 from bot.func_helper.filters import user_in_group_on_filter
 from bot.func_helper.fix_bottons import re_download_center_ikb, back_members_ikb, continue_search_ikb, request_record_page_ikb,mp_search_page_ikb
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 from bot.sql_helper.sql_request_record import sql_add_request_record, sql_get_request_record_by_tg
 from bot.func_helper.moviepilot import search, add_download_task 
 from bot.func_helper.emby import emby
@@ -29,7 +29,7 @@ async def download_media(_, call):
     if not moviepilot.status:
         return await callAnswer(call, '❌ 管理员未开启点播功能', True)
 
-    emby_user = sql_get_emby(tg=call.from_user.id)
+    emby_user = sql_get_emby_by_tg(call.from_user.id)
     if not emby_user:
         return await editMessage(call, '⚠️ 数据库没有你，请重新 /start录入')
     if emby_user.lv is None or emby_user.lv not in ['a', 'b']:
@@ -187,7 +187,7 @@ def format_resource_info(index, item):
 
 async def handle_resource_selection(call, result):
     while True:
-        emby_user = sql_get_emby(tg=call.from_user.id)
+        emby_user = sql_get_emby_by_tg(call.from_user.id)
         msg = await sendPhoto(call, photo=bot_photo, caption="【选择资源编号】：\n请在120s内对我发送你的资源编号，\n退出点 /cancel", send=True, chat_id=call.from_user.id)
         txt = await callListen(call, 120, buttons=re_download_center_ikb)
         if txt is False:

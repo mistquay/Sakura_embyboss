@@ -9,7 +9,7 @@ from bot.func_helper.emby import emby
 from bot.func_helper.fix_bottons import re_create_ikb
 from bot.func_helper.msg_utils import editMessage, sendMessage
 from bot.func_helper.utils import tem_adduser
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 
 @dataclass
 class RegisterJob:
@@ -100,7 +100,7 @@ class RegisterQueueManager:
 
     async def _process_job(self, job: RegisterJob):
         async with get_user_lock(job.user_id):
-            current = sql_get_emby(tg=job.user_id)
+            current = sql_get_emby_by_tg(job.user_id)
             if not current:
                 return await self._safe_edit(job.status_message, "⚠️ 数据库没有你，请重新 /start录入")
             if current.embyid:
@@ -130,7 +130,7 @@ class RegisterQueueManager:
             eid = data[0]
             ex = data[2]
 
-            refreshed = sql_get_emby(tg=job.user_id)
+            refreshed = sql_get_emby_by_tg(job.user_id)
             if not refreshed or refreshed.embyid:
                 await self._rollback_created_account(job.user_id, eid, "创建后检测到账户状态已变化")
                 return await self._safe_edit(job.status_message, '⚠️ 账户状态已变化，请重新打开面板确认。')

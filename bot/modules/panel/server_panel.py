@@ -7,14 +7,14 @@ from pyrogram import filters
 from bot import bot, emby_line, emby_whitelist_line
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import user_in_group_on_filter
-from bot.sql_helper.sql_emby import sql_get_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.func_helper.fix_bottons import cr_page_server
 from bot.func_helper.msg_utils import callAnswer, editMessage
 
 
 @bot.on_callback_query(filters.regex('server') & user_in_group_on_filter)
 async def server(_, call):
-    data = sql_get_emby(tg=call.from_user.id)
+    data = sql_get_emby_by_tg(call.from_user.id)
     if not data:
         return await editMessage(call, '⚠️ 数据库没有你，请重新 /start录入')
     await callAnswer(call, '🌐查询中...')

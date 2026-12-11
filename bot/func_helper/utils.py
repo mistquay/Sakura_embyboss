@@ -2,7 +2,7 @@ import pytz
 
 from bot import bot, _open, save_config, owners, admins, bot_name, ranks, schedall, group, config
 from bot.sql_helper.sql_code import sql_add_code
-from bot.sql_helper.sql_emby import sql_get_emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg
 from cacheout import Cache
 
 cache = Cache()
@@ -21,16 +21,18 @@ def judge_admins(uid):
 
 
 # @cache.memoize(ttl=60)
-async def members_info(tg=None, name=None):
+async def members_info(tg=None, name=None, exact=False):
     """
     基础资料 - 可传递 tg,emby_name
     :param tg: tg_id
     :param name: emby_name
+    :param exact: 只按 TG 主键查（用户查看自己的资料时用，避免 OR 匹配到 name / embyid 恰好等于该 TG 号的别人的账号）
     :return: name, lv, ex, us, embyid, pwd2
     """
-    if tg is None:
-        tg = name
-    data = sql_get_emby(tg)
+    if exact and tg is not None:
+        data = sql_get_emby_by_tg(tg)
+    else:
+        data = sql_get_emby(tg if tg is not None else name)
     if data is None:
         return None
     else:

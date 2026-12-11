@@ -7,7 +7,7 @@ from pyrogram import filters
 from bot import bot, _open, sakura_b
 from bot.func_helper.filters import user_in_group_on_filter
 from bot.func_helper.msg_utils import callAnswer, sendMessage, deleteMessage
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 
 
 @bot.on_callback_query(filters.regex('checkin') & user_in_group_on_filter)
@@ -15,7 +15,7 @@ async def user_in_checkin(_, call):
     now = datetime.now(timezone(timedelta(hours=8)))
     today = now.strftime("%Y-%m-%d")
     if _open.checkin:
-        e = sql_get_emby(call.from_user.id)
+        e = sql_get_emby_by_tg(call.from_user.id)
         if not e:
             await callAnswer(call, '🧮 未查询到数据库', True)
 

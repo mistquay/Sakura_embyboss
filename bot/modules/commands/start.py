@@ -11,7 +11,7 @@ from bot.func_helper.emby import Embyservice
 from bot.func_helper.utils import judge_admins, members_info, open_check
 from bot.modules.commands.exchange import rgs_code
 from bot.modules.commands.xserver_code import xs_redeem_code
-from bot.sql_helper.sql_emby import sql_add_emby, sql_get_emby
+from bot.sql_helper.sql_emby import sql_add_emby, sql_get_emby_by_tg
 from bot.func_helper.filters import user_in_group_filter, user_in_group_on_filter
 from bot.func_helper.msg_utils import deleteMessage, sendMessage, sendPhoto, callAnswer, editMessage
 from bot.func_helper.fix_bottons import group_f, judge_start_ikb, judge_group_ikb, cr_kk_ikb
@@ -35,7 +35,7 @@ async def my_info(_, msg):
     await msg.delete()
     if msg.sender_chat:
         return
-    text, keyboard = await cr_kk_ikb(uid=msg.from_user.id, first=msg.from_user.first_name)
+    text, keyboard = await cr_kk_ikb(uid=msg.from_user.id, first=msg.from_user.first_name, exact=True)
     await sendMessage(msg, text, timer=60)
 
 
@@ -70,14 +70,14 @@ async def p_start(_, msg):
         else:
             await asyncio.gather(sendMessage(msg, '🤺 你也想和bot击剑吗 ?'), msg.delete())
     except (IndexError, TypeError):
-        exist_emby_data = sql_get_emby(msg.from_user.id)
+        exist_emby_data = sql_get_emby_by_tg(msg.from_user.id)
         if not exist_emby_data:
             sql_add_emby(msg.from_user.id)
-        data = await members_info(tg=msg.from_user.id)
+        data = await members_info(tg=msg.from_user.id, exact=True)
         if not data:
             return await sendMessage(msg, "❌ 出现错误，请稍后再试")
         is_admin = judge_admins(msg.from_user.id)
-        buy = buy_visible(sql_get_emby(msg.from_user.id))
+        buy = buy_visible(sql_get_emby_by_tg(msg.from_user.id))
         name, lv, ex, us, embyid, pwd2 = data
         stat, all_user, tem, timing = await open_check()
         text = f"▎__欢迎进入用户面板！{msg.from_user.first_name}__\n\n" \
@@ -102,7 +102,7 @@ async def p_start(_, msg):
 async def b_start(_, call):
     if await user_in_group_filter(_, call):
         is_admin = judge_admins(call.from_user.id)
-        buy = buy_visible(sql_get_emby(call.from_user.id))
+        buy = buy_visible(sql_get_emby_by_tg(call.from_user.id))
         await asyncio.gather(callAnswer(call, "⭐ 返回start"),
                              editMessage(call,
                                          text=f"**✨ 只有你想见我的时候我们的相遇才有意义**\n\n🍉__你好鸭 [{call.from_user.first_name}](tg://user?id={call.from_user.id}) 请选择功能__👇",

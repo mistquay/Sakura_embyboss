@@ -18,7 +18,7 @@ from bot.payments.fulfill import awaiting_register_order
 from bot.payments.qr_messages import PAY_TYPE_NAMES
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay, sql_pay_order
-from bot.sql_helper.sql_emby import sql_get_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.sql_helper.sql_pay import ACTION_REGISTER, ACTION_RENEW, KIND_NAMES, STATUS_PAID, days_text
 
 
@@ -57,7 +57,7 @@ async def _precheck(call):
     if not service.pay_config().status:
         await callAnswer(call, '购买功能未开启。', True)
         return None
-    user = sql_get_emby(tg=call.from_user.id)
+    user = sql_get_emby_by_tg(call.from_user.id)
     if user is None:
         await callAnswer(call, '⚠️ 数据库没有你，请先 /start。', True)
         return None
@@ -210,7 +210,7 @@ async def pay_continue_register(_, call):
     if (order is None or order.tg != call.from_user.id or order.action != ACTION_REGISTER
             or order.status != STATUS_PAID or order.manual_reason):
         return await callAnswer(call, '这笔订单已开通或不可用，请回到 /start 查看。', True)
-    user = sql_get_emby(tg=call.from_user.id)
+    user = sql_get_emby_by_tg(call.from_user.id)
     if user is None:
         return await callAnswer(call, '⚠️ 数据库没有你，请先 /start。', True)
     if user.embyid:

@@ -4,7 +4,7 @@ from pyrogram.types import ChatMemberUpdated
 
 from bot import bot, group, LOGGER, _open
 from bot.func_helper.utils import tem_deluser
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 from bot.func_helper.emby import emby
 
 
@@ -15,7 +15,7 @@ async def leave_del_emby(_, event: ChatMemberUpdated):
             user_id = event.old_chat_member.user.id
             user_fname = event.old_chat_member.user.first_name
             try:
-                e = sql_get_emby(tg=user_id)
+                e = sql_get_emby_by_tg(user_id)
                 if e is None or e.embyid is None:
                     return
                 if await emby.emby_del(emby_id=e.embyid):
@@ -42,7 +42,7 @@ async def leave_del_emby(_, event: ChatMemberUpdated):
             user_id = event.new_chat_member.user.id
             user_fname = event.new_chat_member.user.first_name
             try:
-                e = sql_get_emby(tg=user_id)
+                e = sql_get_emby_by_tg(user_id)
                 if e is None or e.embyid is None:
                     return
                 if await emby.emby_del(emby_id=e.embyid):

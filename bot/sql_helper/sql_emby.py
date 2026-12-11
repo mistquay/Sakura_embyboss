@@ -175,6 +175,17 @@ def sql_get_emby(tg):
             return None
 
 
+def sql_get_emby_by_embyid(embyid):
+    """只按 embyid 精确查一条 emby 记录。"""
+    if not embyid:
+        return None
+    with Session() as session:
+        try:
+            return session.query(Emby).filter(Emby.embyid == str(embyid)).first()
+        except Exception:
+            return None
+
+
 def sql_get_emby_by_tg(tg):
     """
     只按 TG 主键查一条 emby 记录。sql_get_emby 会同时匹配 name / embyid（MySQL 里字符串列和整数比较还会转成数字比），

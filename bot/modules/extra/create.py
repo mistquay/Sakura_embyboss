@@ -4,12 +4,12 @@ from datetime import datetime
 from pyrogram import filters
 from pyrogram.types import CallbackQuery
 
-from bot import bot, prefixes, LOGGER, emby_line, owners, bot_photo, schedall, config
+from bot import bot, prefixes, LOGGER, emby_line, owners, admins, bot_photo, schedall, config
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.fix_bottons import uinfo_ikb, uinfo_delete_confirm_ikb, close_it_ikb
 from bot.func_helper.msg_utils import sendMessage, editMessage, sendPhoto, callAnswer
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_embyid, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2, sql_add_emby2, sql_update_emby2
 from bot.sql_helper.sql_emby2 import Emby2
 
@@ -148,9 +148,25 @@ async def uun_info(_, msg, name = None):
     await asyncio.gather(sendPhoto(msg, photo=bot_photo, caption=text, buttons=uinfo_ikb(e.embyid, e.lv)), msg.delete())
 
 
+def _protected_target(call, embyid) -> bool:
+    """同 kk 面板：不能对其他管理员（含 owner）的账户出手，自己的可以。按 embyid 精确找账户主人；emby2 表的账户没有 tg，不受限。"""
+    owner_row = sql_get_emby_by_embyid(embyid)
+    tg = owner_row.tg if owner_row else None
+    return tg is not None and (tg in admins or tg in owners) and tg != call.from_user.id
+
+
+async def _reject_protected(call, embyid) -> bool:
+    if _protected_target(call, embyid):
+        await callAnswer(call, '⚠️ 打咩，不可以对bot管理员出手喔，请让ta自己解决', show_alert=True)
+        return True
+    return False
+
+
 @bot.on_callback_query(filters.regex(r'^uinfo_disable-') & admins_on_filter)
 async def uinfo_disable_cb(_, call):
     embyid = call.data.split('-', 1)[1]
+    if await _reject_protected(call, embyid):
+        return
     e = sql_get_emby(embyid)
     stats = None
     if not e:
@@ -175,6 +191,8 @@ async def uinfo_disable_cb(_, call):
 @bot.on_callback_query(filters.regex(r'^uinfo_enable-') & admins_on_filter)
 async def uinfo_enable_cb(_, call):
     embyid = call.data.split('-', 1)[1]
+    if await _reject_protected(call, embyid):
+        return
     e = sql_get_emby(embyid)
     stats = None
     if not e:
@@ -199,6 +217,8 @@ async def uinfo_enable_cb(_, call):
 @bot.on_callback_query(filters.regex(r'^uinfo_delete-') & admins_on_filter)
 async def uinfo_delete_cb(_, call):
     embyid = call.data.split('-', 1)[1]
+    if await _reject_protected(call, embyid):
+        return
     e = sql_get_emby(embyid)
     if not e:
         e = sql_get_emby2(embyid)
@@ -211,6 +231,8 @@ async def uinfo_delete_cb(_, call):
 @bot.on_callback_query(filters.regex(r'^uinfo_delete_confirm-') & admins_on_filter)
 async def uinfo_delete_confirm_cb(_, call):
     embyid = call.data.split('-', 1)[1]
+    if await _reject_protected(call, embyid):
+        return
     e = sql_get_emby(embyid)
     stats = None
     if not e:
