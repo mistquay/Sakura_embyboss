@@ -93,6 +93,11 @@ async def xs_redeem_code(msg, code: str) -> bool:
                                        f'新到期时间：{new_ex}')
         masked = code[:-7] + '░' * 7
         LOGGER.info(f'【xserver码】{msg.from_user.first_name}[{tg}] 使用 {code}')
+        try:  # TG 资料快照（管理员查人用），失败不影响兑换
+            from bot.sql_helper.sql_tg_profile import record_user
+            record_user(msg.from_user)
+        except Exception as e:
+            LOGGER.warning(f'【xserver码】记录 TG 资料失败: {type(e).__name__}')
         await sendMessage(msg, f'· 🧪 体验服码使用 - [{msg.from_user.first_name}]'
                               f'(tg://user?id={tg}) 使用了 {masked}', send=True)
         return True

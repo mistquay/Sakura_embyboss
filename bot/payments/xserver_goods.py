@@ -7,6 +7,7 @@
 - 主服没有账号也能买（开号时走开放池）；主服被禁用（lv=c）不能买（在 service.check_buyer 统一拦）。
 - 体验服注册：付款前检查一次用户所在名额池还有空位（开号那一刻才真正占名额）。
 - 体验服续期：被封印的体验号不卖续期，提示联系管理员。
+- 在购买黑名单里（退款 / 拒付后被管理员拉黑）：不能买任何体验服商品。
 - 体验服设了「每人一次」且用户在这台服开过号：照常可以买（资格随时可买、可兑换），
   但下单前提示「购买后无法开号」。
 """
@@ -16,6 +17,13 @@ from bot.sql_helper.sql_pay import (ACTION_XS_REGISTER, ACTION_XS_RENEW, KIND_XS
                                     KIND_XS_RENEW, PayProduct)
 
 REOPEN_WARNING = "⚠️ 本服每人限开一次，你已开过，购买后无法开号。"
+BLOCKED_TEXT = "暂时不能购买体验服商品，如有疑问请联系管理员。"
+
+
+def is_blocked(tg: int) -> bool:
+    """在购买黑名单里（退款 / 拒付后被拉黑）：不能再买任何体验服商品。"""
+    from bot.sql_helper.sql_pay import is_blacklisted
+    return is_blacklisted(tg)
 
 
 class XsRefused(Exception):
@@ -76,6 +84,8 @@ def check_xs_buyer(user, product: PayProduct) -> str:
     xc = xs_config(product.server_id)
     if xc is None:
         raise XsRefused("这台体验服暂未开放。")
+    if is_blocked(user.tg):
+        raise XsRefused(BLOCKED_TEXT)
     a = xs_account(product.server_id, user.tg)
     has_account = bool(a and a.embyid)
     action = resolve_xs_action(product.kind, has_account)

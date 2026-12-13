@@ -9,7 +9,8 @@
 - 体验服：照搬体验服码（xserver_code.py）的「· 🧪 体验服码使用 - 某某 使用了 码」。
 
 「码」按原来生成码的格式现拼一串（{logo}-{天数}-Register_ / Renew_ + 10 位随机；体验服 {logo}-{体验服编号}-XREG_ /
--XRNV_ + 10 位随机），再和原来一样把最后 7 位换成 ░。这串码只用来显示：不入库、不能兑换。
+-XRNV_ + 10 位随机），再和原来一样把最后 7 位换成 ░。这串码只用来显示、不能兑换；打码后的样子记在订单的
+notice_code 上，管理员拿群里看到的码（前缀即可）能反查到订单和用户。
 永久商品没有对应的真实码，天数段写 PERMANENT_CODE_DAYS。
 
 提示里不出现金额、订单号、支付方式、商品名。只在订单真正完成（paid -> fulfilled 命中）的那一次发，重复回调、对账重试
@@ -160,18 +161,36 @@ async def _send(build: Callable[[str], str], tg: int, what: str) -> bool:
     return await service.send_group_message(text, what=f"{what} tg={tg}")
 
 
-async def announce_register(tg: int, days: Optional[int]) -> bool:
-    return await _send(lambda link: register_text(link, tg, register_code(_logo(), days)), tg, "付费注册")
+def _remember_code(out_trade_no: Optional[str], code: str) -> None:
+    """把群里显示的码记到订单上（管理员按群里看到的码反查订单用）。尽力而为，失败只记日志、照常发提示。"""
+    if not out_trade_no:
+        return
+    try:
+        from bot.sql_helper import sql_pay_order
+        sql_pay_order.set_notice_code(out_trade_no, code)
+    except Exception as e:  # noqa: BLE001
+        LOGGER.warning(f"记录群提示码失败: {type(e).__name__}")
 
 
-async def announce_renew(tg: int, days: Optional[int], ex: Optional[datetime]) -> bool:
-    return await _send(lambda link: renew_text(link, tg, renew_code(_logo(), days), ex), tg, "付费续期")
+async def announce_register(tg: int, days: Optional[int], out_trade_no: Optional[str] = None) -> bool:
+    code = register_code(_logo(), days)
+    _remember_code(out_trade_no, code)
+    return await _send(lambda link: register_text(link, tg, code), tg, "付费注册")
+
+
+async def announce_renew(tg: int, days: Optional[int], ex: Optional[datetime],
+                         out_trade_no: Optional[str] = None) -> bool:
+    code = renew_code(_logo(), days)
+    _remember_code(out_trade_no, code)
+    return await _send(lambda link: renew_text(link, tg, code, ex), tg, "付费续期")
 
 
 async def announce_whitelist(tg: int) -> bool:
     return await _send(lambda link: whitelist_text(link, _wh_msg()), tg, "付费白名单")
 
 
-async def announce_xs(tg: int, server_id: str, renew: bool) -> bool:
+async def announce_xs(tg: int, server_id: str, renew: bool, out_trade_no: Optional[str] = None) -> bool:
     """renew 按订单开通动作（体验服续期）定：原来续期码在没号时转成资格，群里也照样显示 XRNV 码。"""
-    return await _send(lambda link: xs_text(link, xs_code(_logo(), server_id, renew)), tg, "付费体验服")
+    code = xs_code(_logo(), server_id, renew)
+    _remember_code(out_trade_no, code)
+    return await _send(lambda link: xs_text(link, code), tg, "付费体验服")

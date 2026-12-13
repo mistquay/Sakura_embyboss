@@ -32,7 +32,7 @@ from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_add, xacc_update,
                                         xacc_delete, xquota_get, xquota_take, xquota_give,
                                         xquota_pool_used, xquota_pool_total,
-                                        xhist_mark, xhist_has_opened,
+                                        xhist_mark, xhist_has_opened, xopen_log_add,
                                         POOL_MAIN, POOL_OPEN)
 
 # 用户名禁用字符：空白 + markdown/Emby 敏感符号
@@ -307,7 +307,8 @@ def _rollback_notice(kind: str, cost: int, days: int, rollback_ok: bool) -> str:
     return '\n\n↩️ 名额已释放，本次未产生消费。'
 
 
-def _write_account(sid: str, tg: int, pending, eid, name, pwd, pwd2, ex, pool: str) -> bool:
+def _write_account(sid: str, tg: int, pending, eid, name, pwd, pwd2, ex, pool: str,
+                   channel: str = None, days: int = None, user=None) -> bool:
     """把资格待用行转正，或新建账号行；均记录占用的名额池，并记开号历史"""
     if pending is not None:
         ok = xacc_update(sid, tg, embyid=eid, name=name, pwd=pwd, pwd2=pwd2,
@@ -316,7 +317,20 @@ def _write_account(sid: str, tg: int, pending, eid, name, pwd, pwd2, ex, pool: s
         ok = xacc_add(sid, tg, eid, name, pwd, pwd2, ex, pool=pool)
     if ok:
         xhist_mark(sid, tg)
+        _record_open(sid, tg, name, ex, channel, days, user)
     return ok
+
+
+def _record_open(sid: str, tg: int, name, ex, channel, days, user) -> None:
+    """开号流水 + TG 资料快照（管理员查人 / 退款争议用）。尽力而为，任何异常都不影响开号结果。"""
+    try:
+        a = xacc_get(sid, tg)
+        xopen_log_add(sid, tg, name, (a.cr if a is not None and a.cr else datetime.now()), ex, channel, days)
+        if user is not None:
+            from bot.sql_helper.sql_tg_profile import record_user
+            record_user(user)
+    except Exception as e:
+        LOGGER.warning(f'【xserver】开号流水记录失败 sid={sid} tg={tg}: {type(e).__name__}')
 
 
 def _success_text(xc: Xserver, name, pwd, pwd2, ex, copied: bool,
@@ -430,7 +444,8 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
             return False, ('❌ 收编同名残留账号失败，请联系管理员' +
                            _rollback_notice(kind, cost, days, rollback_ok))
         await svc.emby_change_policy(eid, disable=False)
-        if not _write_account(sid, tg, pending, eid, want_name, want_pwd, want_pwd2, ex, pool):
+        if not _write_account(sid, tg, pending, eid, want_name, want_pwd, want_pwd2, ex, pool,
+                              channel=kind, days=days, user=call.from_user):
             rollback_ok = await _rollback(tg, sid, cost, paid_iv,
                                           restore_us=restore_us, pool=pool)
             return False, ('❌ 数据库写入失败，请稍后重试。' +
@@ -451,7 +466,8 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
                        f'- ❔ 或 {xc.name} 服务器连接不通，会话已结束！**' +
                        _rollback_notice(kind, cost, days, rollback_ok))
     eid, pwd, ex = result
-    if not _write_account(sid, tg, pending, eid, want_name, pwd, want_pwd2, ex, pool):
+    if not _write_account(sid, tg, pending, eid, want_name, pwd, want_pwd2, ex, pool,
+                          channel=kind, days=days, user=call.from_user):
         rollback_ok = await _rollback(tg, sid, cost, paid_iv, embyid_created=eid,
                                       restore_us=restore_us, pool=pool)
         return False, ('❌ 数据库写入失败，请稍后重试。' +

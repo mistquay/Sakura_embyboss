@@ -156,6 +156,7 @@ gm_ikb_content = ikb([[('⭕ 注册状态', 'open-menu'), ('🎟️ 创建兑换
                       [('💊 查询注册', 'ch_link'), ('🏬 兑换设置', 'set_renew')],
                       [('👥 用户列表', 'normaluser'), ('👑 白名单列表', 'whitelist'), ('💠 设备列表', 'user_devices')],
                       [('📣 群内发言', 'gs:menu'), ('📢 频道发言', 'cs:menu'), ('🔍 未托管账号', 'audit_unbound')],
+                      [('🧪 体验服管理', 'xsa:m'), ('🔍 查人/查单', 'xsq:h')],
                       [('🌏 定时', 'schedall'), ('🕹️ 主界面', 'back_start'), ('其他 🪟', 'back_config')]])
 
 

@@ -113,7 +113,7 @@ def make_pay(**over):
 def db():
     """每个用例一套干净的 emby / pay_product / pay_order 表。"""
     from bot.sql_helper import Base, engine
-    from bot.sql_helper import sql_emby, sql_pay, sql_pay_order, sql_xserver  # noqa: F401  注册模型
+    from bot.sql_helper import sql_emby, sql_pay, sql_pay_order, sql_tg_profile, sql_xserver  # noqa: F401  注册模型
 
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)

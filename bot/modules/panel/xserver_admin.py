@@ -5,7 +5,7 @@ xserver（体验服）管理面板 —— 全部走新表新文件，不触碰�
 ➕/➖/设总数；账号行记录占用的池，删除/注销按原池回收。
 
 入口：
-- 私聊 `!xspanel`                    管理主页（名额/通道开关/开码/账号列表）
+- 私聊 `!xspanel`                    管理主页（名额/通道开关/开码/开号记录/查人查单/拉黑名单，见 xserver_lookup.py）
 - `!xsin  <tg|用户名> [server_id]`   查询账号
 - `!xsgr  <tg> <天数> [server_id]`   直接发放开号资格
 - `!xsext <用户名|tg> <天数> [server_id]`  续期（封印号顺延即解封）
@@ -144,7 +144,8 @@ def _admin_home_ikb(sid: str, xc) -> list:
          (f'{"🟢" if xc.allow_reopen else "🔴"}允许复开', f'xsa:ro:{eh}'),
          ('⚙️ 参数配置', f'xsa:cfg:{eh}')],
         [('🎫 注册码管理', f'xsa:cl:{eh}:reg:unused:0'),
-         ('📋 账号列表', f'xsa:li:{eh}:0')],
+         ('🗂 开号记录', f'xsq:l:{eh}:0')],
+        [('🔍 查人/查单', 'xsq:f'), ('🚫 拉黑名单', 'xsq:bl:1')],
         [('🔙 返回', 'manage')],
     ]
 
@@ -695,32 +696,41 @@ async def _xs_admin_remove(msg, args, sid):
     a = xacc_get_any(sid, _to_key(args[0]))
     if a is None:
         return await _command_reply(msg, f'❌ `{sid}` 未找到 `{args[0]}`')
+    ok, text = await remove_xs_account(sid, a, msg.from_user.id)
+    await _command_reply(msg, text)
+
+
+async def remove_xs_account(sid: str, a, operator_id: int):
+    """
+    管理员删除体验服账号（/xsrm 与退款标记共用）：远端删号 → 删本地记录 → 按原池退名额 → 群通知 → 私聊用户。
+    远端删不掉（且远端仍存在）时中止，不动本地记录。返回 (是否已删除, 给管理员的提示)。
+    """
     xc = _xc_of(sid)
     svc = get_service(sid)
     if a.embyid:
         if svc is None:
-            return await _command_reply(msg, '❌ 服务器未开放，已中止删除，避免遗留远端账号')
+            return False, '❌ 服务器未开放，已中止删除，避免遗留远端账号'
         deleted = await svc.x_delete(a.embyid)
         if not deleted:
             ok_u, uinfo = await svc.user(a.embyid)
             gone = (not ok_u) and isinstance(uinfo, dict) and '资源不存在' in uinfo.get('error', '')
             if not gone:
-                return await _command_reply(msg, '❌ 远端删除失败（服务器不通？），已中止')
+                return False, '❌ 远端删除失败（服务器不通？），已中止'
     if not xacc_delete(sid, a.tg):
-        return await _command_reply(msg, '❌ 本地记录删除失败，请重试')
+        return False, '❌ 本地记录删除失败，请重试'
     pool = a.pool or POOL_MAIN
     if a.embyid and not xquota_give(sid, pool):
         LOGGER.warning(f'【xserver管理】删除 {sid}/{a.name} 后名额计数未减少：{pool}')
     name = a.name or str(a.tg)
-    LOGGER.info(f'【xserver管理】{msg.from_user.id} 删除 {sid}/{name}，名额已退回{POOL_LABEL[pool]}')
+    LOGGER.info(f'【xserver管理】{operator_id} 删除 {sid}/{name}，名额已退回{POOL_LABEL[pool]}')
     if a.embyid and xc is not None:
         await notify_xserver_deleted(xc, a.tg, '管理员删除')
-    await _command_reply(msg, f'✅ 已删除 `{name}`（{xc.name if xc else sid}），'
-                              f'名额已退回{POOL_LABEL[pool]}')
     try:
         await bot.send_message(a.tg, f'🧪 管理员删除了你的体验服账号 `{name}`，名额已释放')
     except Exception as e:
         LOGGER.warning(f'【xserver管理】删除通知失败 {a.tg}: {e}')
+    return True, (f'✅ 已删除 `{name}`（{xc.name if xc else sid}），'
+                  f'名额已退回{POOL_LABEL[pool]}')
 
 
 # ---------------- 账号列表（分页） ----------------
@@ -783,7 +793,8 @@ async def xs_admin_user(_, call):
         else:
             btn.append(('🔓 解封', f'xsa:oe:{sid_hex}:{tg}'))
         btn.append(('🗑 删除', f'xsa:ox:{sid_hex}:{tg}'))
-    btn.append(('🔙 列表', f'xsa:li:{sid_hex}:0'))
+    btn.append(('🗂 档案', f'xsq:u:{tg}'))
+    btn.append(('🔙 列表', f'xsq:l:{sid_hex}:0'))
     await editMessage(call, text, buttons=ikb([btn]))
 
 
@@ -869,4 +880,4 @@ async def xs_admin_delete_cb(_, call):
     if xc is not None:
         await notify_xserver_deleted(xc, tg, '管理员删除')
     await editMessage(call, f'✅ 已删除 `{a.name}`，名额已退回原池',
-                      buttons=ikb([[('📋 列表', f'xsa:li:{sid_hex}:0')]]))
+                      buttons=ikb([[('🗂 列表', f'xsq:l:{sid_hex}:0')]]))

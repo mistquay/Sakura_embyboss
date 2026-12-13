@@ -133,7 +133,7 @@ async def fulfill_renew(order: PayOrder) -> str:
         except Exception as e:  # noqa: BLE001  与续期码一致：失败只记日志
             LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}: {type(e).__name__}")
     await service.send_user_message(order.tg, renew_done_text(order, outcome), what=f"续期完成 {log_safe(no)}")
-    await group_notice.announce_renew(order.tg, order.days, outcome.ex_new)
+    await group_notice.announce_renew(order.tg, order.days, outcome.ex_new, out_trade_no=order.out_trade_no)
     return service.FULFILL_DONE
 
 
@@ -322,6 +322,6 @@ async def announce_paid_register(out_trade_no: str, tg: int) -> None:
         if order is not None and order.product_kind == KIND_WHITELIST:
             await group_notice.announce_whitelist(tg)
         else:
-            await group_notice.announce_register(tg, order.days if order is not None else None)
+            await group_notice.announce_register(tg, order.days if order is not None else None, out_trade_no=out_trade_no)
     except Exception as e:  # noqa: BLE001  群提示失败不影响开号
         LOGGER.warning(f"付费注册群提示失败 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")

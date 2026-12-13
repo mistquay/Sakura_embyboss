@@ -50,12 +50,18 @@ STATUS_CANCELLED = "cancelled"
 STATUS_EXPIRED = "expired"
 STATUS_FAILED = "failed"      # 下单时网关出错且结果不确定（超时、HTTP 错误、验签失败等）
 STATUS_REJECTED = "rejected"  # 下单时网关明确拒单（返回 code 失败，平台没建单）：不计入下单间隔和每小时次数
+STATUS_REFUNDED = "refunded"      # 管理员标记：已退款（钱退回给用户）
+STATUS_CHARGEBACK = "chargeback"  # 管理员标记：用户拒付 / 申诉被平台扣回
 ORDER_STATUSES = (STATUS_PENDING, STATUS_PAID, STATUS_FULFILLED, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED,
-                  STATUS_REJECTED)
+                  STATUS_REJECTED, STATUS_REFUNDED, STATUS_CHARGEBACK)
 STATUS_NAMES = {
     STATUS_PENDING: "待支付", STATUS_PAID: "已付款", STATUS_FULFILLED: "已完成",
     STATUS_CANCELLED: "已取消", STATUS_EXPIRED: "已过期", STATUS_FAILED: "下单失败", STATUS_REJECTED: "平台拒单",
+    STATUS_REFUNDED: "已退款", STATUS_CHARGEBACK: "已拒付",
 }
+# 只有钱真的收到了的订单（已付款 / 已完成）才能标记退款或拒付；标记后不再参与开通、对账、补单
+REFUNDABLE_STATUSES = (STATUS_PAID, STATUS_FULFILLED)
+REFUND_STATUSES = (STATUS_REFUNDED, STATUS_CHARGEBACK)
 # 这些状态的订单之后收到付款时照常转为 paid（钱已收到，不能丢单）
 LATE_PAYABLE_STATUSES = (STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_REJECTED)
 # 计入「每人限购」的状态
@@ -103,6 +109,7 @@ class PayOrder(Base):
         Index("ix_pay_order_tg_created", "tg", "created_at"),
         Index("ix_pay_order_status_created", "status", "created_at"),
         Index("ix_pay_order_product_tg", "product_id", "tg"),
+        Index("ix_pay_order_trade_no", "trade_no"),
     )
     out_trade_no = Column(String(64), primary_key=True, autoincrement=False)
     tg = Column(BigInteger, nullable=False)
@@ -136,6 +143,14 @@ class PayOrder(Base):
     operator_tg = Column(BigInteger, nullable=True)  # 手动补单 / 关单的操作人
     fulfill_note = Column(String(255), nullable=True)
     server_id = Column(String(50), nullable=True)  # 体验服订单快照所属体验服
+    # 付费开通后群提示里显示的那串打码码（只用来显示、不能兑换），管理员按群里看到的码反查订单用
+    notice_code = Column(String(96), nullable=True)
+    # 下单时的 TG 用户名 / 昵称快照（之后用户改名不影响），退款争议时核对用
+    tg_username = Column(String(64), nullable=True)
+    tg_name = Column(String(128), nullable=True)
+    # 管理员标记退款 / 拒付的时间和备注（操作人记在 operator_tg）
+    refunded_at = Column(DateTime, nullable=True)
+    refund_note = Column(String(255), nullable=True)
 
     @property
     def permanent(self) -> bool:
@@ -144,6 +159,16 @@ class PayOrder(Base):
     def __repr__(self):
         return (f"<PayOrder {self.out_trade_no} tg={self.tg} product={self.product_id} action={self.action} "
                 f"amount={self.amount} status={self.status}>")
+
+
+class PayBlacklist(Base):
+    """购买黑名单：在名单里的 TG 不能再买体验服商品（下单时拦截）。退款 / 拒付时自动加入，管理面板可查看、解除。"""
+    __tablename__ = "pay_blacklist"
+    tg = Column(BigInteger, primary_key=True, autoincrement=False)
+    reason = Column(String(255), nullable=True)
+    out_trade_no = Column(String(64), nullable=True)  # 因哪笔订单被拉黑（手动拉黑为空）
+    operator_tg = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
 
 
 # ---------- 校验 ----------
@@ -407,3 +432,65 @@ def release_stock(session, product_id: int) -> None:
     session.execute(update(PayProduct)
                     .where(PayProduct.id == product_id, PayProduct.stock.isnot(None))
                     .values(stock=PayProduct.stock + 1))
+
+
+# ---------- 购买黑名单 ----------
+
+def blacklist_get(tg: int) -> Optional[PayBlacklist]:
+    with Session() as session:
+        try:
+            return session.get(PayBlacklist, int(tg))
+        except Exception as e:  # noqa: BLE001
+            LOGGER.error(f"读取购买黑名单失败 tg={tg}: {type(e).__name__}")
+            return None
+
+
+def is_blacklisted(tg: int) -> bool:
+    return blacklist_get(tg) is not None
+
+
+def blacklist_add(tg: int, reason: Optional[str] = None, out_trade_no: Optional[str] = None,
+                  operator_tg: Optional[int] = None) -> bool:
+    """加入黑名单；已在名单里则更新原因 / 订单 / 操作人（保留最早的拉黑时间）。"""
+    with Session() as session:
+        try:
+            row = session.get(PayBlacklist, int(tg))
+            if row is None:
+                session.add(PayBlacklist(tg=int(tg), reason=(reason or None) and reason[:255],
+                                         out_trade_no=out_trade_no, operator_tg=operator_tg,
+                                         created_at=datetime.now()))
+            else:
+                if reason:
+                    row.reason = reason[:255]
+                if out_trade_no:
+                    row.out_trade_no = out_trade_no
+                if operator_tg is not None:
+                    row.operator_tg = operator_tg
+            session.commit()
+            return True
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            LOGGER.error(f"加入购买黑名单失败 tg={tg}: {type(e).__name__}: {e}")
+            return False
+
+
+def blacklist_remove(tg: int) -> bool:
+    with Session() as session:
+        try:
+            count = session.query(PayBlacklist).filter(PayBlacklist.tg == int(tg)).delete()
+            session.commit()
+            return count > 0
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            LOGGER.error(f"解除购买黑名单失败 tg={tg}: {type(e).__name__}")
+            return False
+
+
+def blacklist_list(page: int = 1, size: int = 10):
+    """最近拉黑的在前。返回 (本页, 总数)。"""
+    with Session() as session:
+        query = session.query(PayBlacklist)
+        total = query.count()
+        rows = (query.order_by(PayBlacklist.created_at.desc())
+                .offset(max(page - 1, 0) * size).limit(size).all())
+        return rows, total

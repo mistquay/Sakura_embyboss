@@ -419,3 +419,92 @@ def get_manual_orders(stuck_before: datetime, max_attempts: int, limit: int = 50
                  .limit(max(limit - len(paid), 0))
                  .all())
         return paid + stuck
+
+
+# ---------- 管理员定位用户 / 退款标记 ----------
+
+def set_order_profile(out_trade_no: str, username: Optional[str], name: Optional[str]) -> bool:
+    """下单后记下 TG 用户名 / 昵称快照（只在还没记过时写，不覆盖）。"""
+    return _simple_update(out_trade_no, "记录下单 TG 资料", PayOrder.tg_username.is_(None), PayOrder.tg_name.is_(None),
+                          tg_username=(username or None) and username[:64], tg_name=(name or None) and name[:128])
+
+
+def set_notice_code(out_trade_no: str, code: str) -> bool:
+    """记下付费开通时群提示里显示的打码码（每单只发一次群提示，后写覆盖先写）。"""
+    return _simple_update(out_trade_no, "记录群提示码", notice_code=(code or "")[:96] or None)
+
+
+def mark_refunded(out_trade_no: str, to_status: str, operator_tg: Optional[int], note: Optional[str] = None,
+                  now: Optional[datetime] = None) -> bool:
+    """已付款 / 已完成 -> 已退款 / 已拒付，记操作人、时间、备注。条件 UPDATE，重复点只命中一次。"""
+    if to_status not in sql_pay.REFUND_STATUSES:
+        raise ValueError(f"不能标记为 {to_status!r}")
+    return _simple_update(out_trade_no, "标记退款", PayOrder.status.in_(sql_pay.REFUNDABLE_STATUSES),
+                          status=to_status, refunded_at=now or datetime.now(), operator_tg=operator_tg,
+                          refund_note=(note or None) and note[:255])
+
+
+def get_orders_of_users(tgs: Sequence[int], limit_each: int = 20) -> List[PayOrder]:
+    """若干用户的订单（最新在前）。管理员查人用。"""
+    if not tgs:
+        return []
+    with Session() as session:
+        rows = (session.query(PayOrder).filter(PayOrder.tg.in_(list(tgs)))
+                .order_by(PayOrder.created_at.desc()).limit(limit_each * len(tgs)).all())
+    return rows
+
+
+def find_orders_by_trade_no(text: str, limit: int = 20) -> List[PayOrder]:
+    """按支付平台单号查：完全一致或前缀。"""
+    text = (text or "").strip()
+    if not text:
+        return []
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(or_(PayOrder.trade_no == text, PayOrder.trade_no.like(like_prefix(text), escape="\\")))
+                .order_by(PayOrder.created_at.desc()).limit(limit).all())
+
+
+def find_orders_by_notice_code(fragment: str, limit: int = 50) -> List[PayOrder]:
+    """群提示码里包含 fragment 的订单。数据库 LIKE 不分大小写，这里再按大小写精确过滤。"""
+    fragment = (fragment or "").strip()
+    if not fragment:
+        return []
+    with Session() as session:
+        rows = (session.query(PayOrder)
+                .filter(PayOrder.notice_code.like(like_contains(fragment), escape="\\"))
+                .order_by(PayOrder.created_at.desc()).limit(limit).all())
+    return [o for o in rows if fragment in (o.notice_code or "")]
+
+
+def find_orders_by_username(username: str, limit: int = 20) -> List[PayOrder]:
+    username = (username or "").strip().lstrip("@")
+    if not username:
+        return []
+    with Session() as session:
+        rows = (session.query(PayOrder).filter(func.lower(PayOrder.tg_username) == username.lower())
+                .order_by(PayOrder.created_at.desc()).limit(limit).all())
+    return [o for o in rows if (o.tg_username or "").lower() == username.lower()]
+
+
+def orders_in_window(start: datetime, end: datetime, limit: int = 50) -> List[PayOrder]:
+    """下单、付款、开通任一时间落在 [start, end] 内的订单，按下单时间排。"""
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(or_(and_(PayOrder.created_at >= start, PayOrder.created_at <= end),
+                            and_(PayOrder.paid_at >= start, PayOrder.paid_at <= end),
+                            and_(PayOrder.fulfilled_at >= start, PayOrder.fulfilled_at <= end)))
+                .order_by(PayOrder.created_at).limit(limit).all())
+
+
+def escape_like(text: str) -> str:
+    """LIKE 模式转义（配合 escape="\\"）：码里的 _ 不能当通配符。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def like_prefix(text: str) -> str:
+    return escape_like(text) + "%"
+
+
+def like_contains(text: str) -> str:
+    return "%" + escape_like(text) + "%"

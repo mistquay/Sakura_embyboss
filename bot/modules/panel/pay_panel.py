@@ -165,6 +165,17 @@ async def pay_product(_, call):
     await editMessage(call, fit(text), ikb(rows))
 
 
+def _remember_buyer(out_trade_no: str, user) -> None:
+    """下单时顺手记下 TG 用户名 / 昵称（订单快照 + tg_profile），管理员退款争议时核对。失败不影响下单。"""
+    try:
+        from bot.sql_helper import sql_tg_profile
+        username, name = sql_tg_profile.profile_from_user(user)
+        sql_pay_order.set_order_profile(out_trade_no, username, name)
+        sql_tg_profile.record_user(user)
+    except Exception as e:  # noqa: BLE001
+        LOGGER.warning(f"记录下单 TG 资料失败: {type(e).__name__}")
+
+
 @bot.on_callback_query(filters.regex(r'^pay:t:\d+:(alipay|wxpay)$') & user_in_group_on_filter)
 async def pay_create(_, call):
     user = await _precheck(call)
@@ -187,6 +198,7 @@ async def pay_create(_, call):
                                  parse_mode=enums.ParseMode.DISABLED)
 
     order = started.order
+    _remember_buyer(order.out_trade_no, call.from_user)
     try:
         await qr_messages.send_or_replace_qr(tg, order, started.result, started.expire_at, started.reused)
     except Exception as e:  # noqa: BLE001

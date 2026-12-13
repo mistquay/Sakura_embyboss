@@ -10,7 +10,7 @@ xserver（扩展服务器/体验服）数据层 —— 与原有 emby/emby2/Rcod
 """
 from datetime import datetime, timedelta
 
-from sqlalchemy import Column, String, DateTime, Integer, BigInteger, or_
+from sqlalchemy import Column, String, DateTime, Integer, BigInteger, Index, or_
 
 from bot.sql_helper import Base, Session
 from bot import LOGGER
@@ -70,6 +70,36 @@ class XserverHistory(Base):
     first_cr = Column(DateTime, nullable=True)
     last_cr = Column(DateTime, nullable=True)
     open_count = Column(Integer, default=1)
+
+
+class XserverOpenLog(Base):
+    """每次开号一行（只增不改）。账号到期 / 删除后 xserver_account 行会消失，这里保留开号时间、到期时间和开通方式，
+    管理员查「谁哪天几点开的号」、退款争议定位都靠它。channel：grant=用开号资格 / points=积分 / free=免费通道。"""
+    __tablename__ = 'xserver_open_log'
+    __table_args__ = (Index('ix_xserver_open_log_sid_opened', 'server_id', 'opened_at'),
+                      Index('ix_xserver_open_log_tg', 'tg'))
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    server_id = Column(String(50), nullable=False)
+    tg = Column(BigInteger, nullable=False)
+    emby_name = Column(String(255), nullable=True)
+    opened_at = Column(DateTime, nullable=False)
+    ex = Column(DateTime, nullable=True)
+    channel = Column(String(16), nullable=True)
+    days = Column(Integer, nullable=True)
+
+
+def xopen_log_add(server_id: str, tg: int, emby_name, opened_at: datetime, ex, channel, days) -> bool:
+    """开号成功后记一笔；失败只记日志，不影响开号。"""
+    with Session() as session:
+        try:
+            session.add(XserverOpenLog(server_id=server_id, tg=tg, emby_name=emby_name, opened_at=opened_at,
+                                       ex=ex, channel=channel, days=days))
+            session.commit()
+            return True
+        except Exception as e:
+            LOGGER.warning(f"【xserver】open_log 写入失败 {server_id}/{tg}: {type(e).__name__}")
+            session.rollback()
+            return False
 
 
 def xhist_mark(server_id: str, tg: int) -> bool:

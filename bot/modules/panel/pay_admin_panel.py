@@ -19,7 +19,8 @@ from bot.payments.base import PaymentConfigError, log_safe
 from bot.payments.qr_messages import PAY_TYPE_NAMES
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay_order
-from bot.sql_helper.sql_pay import ACTION_NAMES, ORDER_STATUSES, STATUS_NAMES, STATUS_PAID, STATUS_PENDING, term_text
+from bot.sql_helper.sql_pay import (ACTION_NAMES, ORDER_STATUSES, REFUNDABLE_STATUSES, STATUS_NAMES, STATUS_PAID,
+                                    STATUS_PENDING, term_text)
 from bot.sql_helper.sql_pay_order import MANUAL_REASONS
 
 PAGE_SIZE = 8
@@ -160,7 +161,15 @@ def order_detail_text(o) -> str:
             f"· 取消 / 过期 | {_t(o.cancelled_at)} / {_t(o.expired_at)}\n"
             f"· 自动开通次数 | {o.fulfill_attempts or 0}\n"
             f"· 操作人 | {o.operator_tg or '-'}\n"
-            f"· 开通记录 | {short(o.fulfill_note or '-', 120)}")
+            f"· 开通记录 | {short(o.fulfill_note or '-', 120)}"
+            f"{_refund_line(o)}")
+
+
+def _refund_line(o) -> str:
+    if not o.refunded_at:
+        return ""
+    note = f"：{short(o.refund_note, 60)}" if o.refund_note else ""
+    return f"\n· 退款 / 拒付 | {_t(o.refunded_at)}（操作人 {o.operator_tg or '-'}）{note}"
 
 
 def order_detail_ikb(o, is_owner: bool):
@@ -172,6 +181,10 @@ def order_detail_ikb(o, is_owner: bool):
         rows.append([('❌ 手动关单', f'payo:cl:{no}')])
     if is_owner and o.status in service.MANUAL_PAY_ALLOWED:
         rows.append([('✅ 手动补单', f'payo:mp:{no}')])
+    row = [('🗂 用户档案', f'xsq:u:{o.tg}')]
+    if o.status in REFUNDABLE_STATUSES:
+        row.append(('💸 标记退款/拒付', f'xsq:rf:{no}'))
+    rows.append(row)
     rows.append([('🧾 订单菜单', 'payo:m')])
     return ikb(rows)
 
@@ -224,10 +237,11 @@ def manual_view(page: int = 1):
 
 
 def _menu_ikb():
-    status_rows = [[(STATUS_NAMES[s], f'payo:l:{s}:1') for s in ORDER_STATUSES[:3]],
-                   [(STATUS_NAMES[s], f'payo:l:{s}:1') for s in ORDER_STATUSES[3:]]]
+    status_rows = [[(STATUS_NAMES[s], f'payo:l:{s}:1') for s in ORDER_STATUSES[i:i + 3]]
+                   for i in range(0, len(ORDER_STATUSES), 3)]
     return ikb(status_rows + [[('📋 全部', 'payo:l:all:1'), ('🛠 需人工处理', 'payo:man:1')],
                               [('🔍 查单（订单号 / TG ID）', 'payo:q')],
+                              [('🗂 查人（体验服 / 群提示码 / 时间点）', 'xsq:f')],
                               [('🔙 返回主控', 'back_config')]])
 
 
