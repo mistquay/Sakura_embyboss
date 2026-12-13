@@ -8,7 +8,7 @@ Create Date: 2026-12-13 16:00:00
 - pay_order：notice_code（付费开通时群提示里显示的打码码）、tg_username / tg_name（下单时 TG 资料快照）、
   refunded_at / refund_note（管理员标记退款 / 拒付），以及 trade_no 索引（按平台单号查）。
 - tg_profile：最近一次见到的 TG 用户名 / 昵称。
-- xserver_open_log：每次体验服开号一行（开号时间、到期、开通方式），账号删除后仍可查。
+- xserver_open_log：每次体验服开号一行（开号时间、到期、开通方式），账号删除后仍可查；现有账号各回填一条（开通方式 NULL）。
 - pay_blacklist：购买黑名单（不能再买体验服商品）。
 """
 
@@ -73,6 +73,17 @@ def upgrade() -> None:
           KEY `ix_xserver_open_log_sid_opened` (`server_id`, `opened_at`),
           KEY `ix_xserver_open_log_tg` (`tg`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        """
+    )
+    # 回填：现有账号各补一条开号流水（开通方式未知记 NULL），免得它们到期删除后连用户名、到期时间都查不到
+    op.execute(
+        """
+        INSERT INTO `xserver_open_log` (`server_id`, `tg`, `emby_name`, `opened_at`, `ex`, `channel`, `days`)
+        SELECT a.`server_id`, a.`tg`, a.`name`, a.`cr`, a.`ex`, NULL, NULL
+        FROM `xserver_account` a
+        WHERE a.`embyid` IS NOT NULL AND a.`cr` IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM `xserver_open_log` l
+                          WHERE l.`server_id` = a.`server_id` AND l.`tg` = a.`tg` AND l.`opened_at` = a.`cr`);
         """
     )
     op.execute(

@@ -372,17 +372,21 @@ def test_refund_flow_deletes_marks_and_blacklists(panels, gateway):
     assert all(len((b.callback_data or "").encode()) <= 64 for b in btns)
     click(ADMIN, f"xsq:rf:{NO}")
     assert "删除 游骑兵体验服 账号 `t_期虎难下`" in last_edit(panels)[1]
-    panels.replies.append("服务商已退款")
+    panels.replies.append("不该被当成备注")  # 按钮直接执行，不读文字输入
     assert click(ADMIN, f"xsq:rk:{NO}:r") == "xsq_refund_do"
     got = service.sql_pay_order.get_order(NO)
-    assert (got.status, got.operator_tg, got.refund_note) == ("refunded", ADMIN, "服务商已退款")
+    assert (got.status, got.operator_tg, got.refund_note) == ("refunded", ADMIN, None)
     assert got.refunded_at is not None
+    assert f"xsq:rn:{NO}" in [b.callback_data for b in buttons_of(last_edit(panels)[2])]
+    panels.replies[:] = ["服务商已退款"]
+    assert click(ADMIN, f"xsq:rn:{NO}") == "xsq_refund_note"
+    assert service.sql_pay_order.get_order(NO).refund_note == "服务商已退款"
     assert panels.svc.deleted == ["af57d8c6"] and xacc_get(SID, TG) is None
     assert xquota_get(SID).used_open == 0  # 名额退回原池
     assert panels.notices == [(TG, "管理员删除")]
     b = sql_pay.blacklist_get(TG)
     assert b is not None and b.out_trade_no == NO and b.operator_tg == ADMIN and "已退款" in b.reason
-    assert "处理完成" in last_edit(panels)[1] and "已退款" in last_edit(panels)[1]
+    assert "已退款" in last_edit(panels)[1]
     # 不能重复标记
     click(ADMIN, f"xsq:rf:{NO}")
     assert "只有已付款" in [e for e in panels.events if e[0] == "answer"][-1][1]
@@ -447,3 +451,27 @@ def test_manual_ban_and_search_panel(panels):
     click(ADMIN, f"xsq:l:{SID_HEX}:0")
     assert "t_期虎难下" in last_edit(panels)[1]
     assert click(500, f"xsq:u:{TG}") is None  # 普通用户点不了
+
+
+def test_archive_not_shown_in_group(panels):
+    seed_real_chain()
+    from pyrogram.enums import ChatType
+    call = CallbackQuery(client=bot.bot, id="1", from_user=User(id=ADMIN), chat_instance="1", data=f"xsq:u:{TG}")
+    call.message = SimpleNamespace(chat=SimpleNamespace(type=ChatType.SUPERGROUP, id=-1001), photo=None, caption=None)
+
+    async def dispatch():
+        for kind, flt, fn in bot.bot.handlers:
+            if kind == "callback" and fn.__module__ == "bot.modules.panel.xserver_lookup" and await flt(bot.bot, call):
+                await fn(bot.bot, call)
+                return fn.__name__
+
+    assert run(dispatch()) == "xsq_group_refuse"
+    assert not [e for e in panels.events if e[0] == "edit"]
+    assert [e[1] for e in panels.events if e[0] == "answer"] == ["请私聊 bot 使用（档案和订单号不在群里显示）"]
+
+
+def test_migration_backfills_open_log_sql():
+    """迁移 07 给现有账号回填开号流水（SQL 只在 MySQL 上跑，这里检查语句在、条件对）。"""
+    from conftest import ROOT
+    text = (ROOT / "bot/sql_helper/alembic/versions/20261213_07_add_lookup_refund.py").read_text(encoding="utf-8")
+    assert "INSERT INTO `xserver_open_log`" in text and "a.`embyid` IS NOT NULL" in text and "NOT EXISTS" in text

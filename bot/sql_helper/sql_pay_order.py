@@ -444,6 +444,12 @@ def mark_refunded(out_trade_no: str, to_status: str, operator_tg: Optional[int],
                           refund_note=(note or None) and note[:255])
 
 
+def set_refund_note(out_trade_no: str, note: str) -> bool:
+    """给已退款 / 已拒付的订单写备注。"""
+    return _simple_update(out_trade_no, "写退款备注", PayOrder.status.in_(sql_pay.REFUND_STATUSES),
+                          refund_note=(note or None) and note[:255])
+
+
 def get_orders_of_users(tgs: Sequence[int], limit_each: int = 20) -> List[PayOrder]:
     """若干用户的订单（最新在前）。管理员查人用。"""
     if not tgs:

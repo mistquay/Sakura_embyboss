@@ -15,7 +15,9 @@
 from datetime import datetime
 
 from pyrogram import filters
+from pyrogram.enums import ChatType
 from pyrogram.helpers import ikb
+from pyrogram.types import InlineKeyboardButton
 
 from bot import LOGGER, bot, config, prefixes
 from bot.func_helper import xs_lookup
@@ -23,7 +25,8 @@ from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import callAnswer, callListen, deleteMessage, editMessage, sendMessage
 from bot.payments.textfit import TEXT_LIMIT, fit
 from bot.sql_helper import sql_pay, sql_pay_order
-from bot.sql_helper.sql_pay import REFUNDABLE_STATUSES, STATUS_CHARGEBACK, STATUS_NAMES, STATUS_REFUNDED
+from bot.sql_helper.sql_pay import (REFUNDABLE_STATUSES, REFUND_STATUSES, STATUS_CHARGEBACK, STATUS_NAMES,
+                                    STATUS_REFUNDED)
 from bot.sql_helper.sql_tg_profile import get_profiles
 
 LIST_PER_PAGE = 8
@@ -34,6 +37,16 @@ PROMPT = ("🔍 **查人 / 查单**\n\n发送下面任意一种（自动识别�
           "· 订单号（30 位，或列表里的末 8 位）、支付平台单号\n"
           "· 群提示里的码（前缀即可，如 `XREG_zkS`）\n"
           "· 时间点（如 `12-13 01:38`，列出前后 10 分钟）\n\n取消 /cancel")
+
+
+async def _is_private(_, __, call) -> bool:
+    msg = getattr(call, "message", None)
+    chat = getattr(msg, "chat", None)
+    return chat is None or chat.type == ChatType.PRIVATE
+
+
+# 档案、订单号只在私聊里显示：在群里点到（比如 /xsin 回复里的按钮）只弹提示，见文件末尾的 xsq_group_refuse
+_private = filters.create(_is_private)
 
 
 def _enc(sid: str) -> str:
@@ -72,7 +85,7 @@ HOME_TEXT = ("🗂 **体验服 · 查人 / 查单**\n\n"
              "· 🚫 拉黑名单：退款 / 拒付被拉黑的人，可解除")
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:h$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:h$') & admins_on_filter & _private)
 async def xsq_home(_, call):
     await callAnswer(call, '🗂 查人 / 查单')
     await _show(call, HOME_TEXT, home_kb())
@@ -107,7 +120,7 @@ async def run_search(text: str):
     return None, body, kb
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:f$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:f$') & admins_on_filter & _private)
 async def xsq_find(_, call):
     await callAnswer(call, '🔍 查人 / 查单')
     await editMessage(call, PROMPT, ikb([[('🔙 返回', 'xsq:h')]]))
@@ -126,7 +139,7 @@ async def xsq_find(_, call):
     await _show(call, body, kb)
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:t:\d{12}:(10|30|120)$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:t:\d{12}:(10|30|120)$') & admins_on_filter & _private)
 async def xsq_time(_, call):
     _, _, stamp, minutes = call.data.split(':')
     at = datetime.strptime(stamp, '%Y%m%d%H%M')
@@ -174,7 +187,7 @@ async def _detail_view(tg: int, refresh: bool = False):
     return xs_lookup.detail_text(rec), _detail_kb(rec)
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:(u|pf):-?\d{1,20}$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:(u|pf):-?\d{1,20}$') & admins_on_filter & _private)
 async def xsq_user(_, call):
     _, act, tg = call.data.split(':')
     text, kb = await _detail_view(int(tg), refresh=act == 'pf')
@@ -184,7 +197,7 @@ async def xsq_user(_, call):
 
 # ---------- 开号记录列表 ----------
 
-@bot.on_callback_query(filters.regex(r'^xsq:ls$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:ls$') & admins_on_filter & _private)
 async def xsq_pick_server(_, call):
     servers = _servers()
     if not servers:
@@ -220,7 +233,7 @@ async def _list_view(call, sid: str, page: int):
     await _show(call, text, ikb(kb))
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:l:[0-9a-f]{2,80}:\d{1,5}$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:l:[0-9a-f]{2,80}:\d{1,5}$') & admins_on_filter & _private)
 async def xsq_list(_, call):
     _, _, eh, page = call.data.split(':')
     try:
@@ -239,7 +252,7 @@ def _server_name(sid):
     return sid
 
 
-@bot.on_callback_query(filters.regex(rf'^xsq:rf:{NO_RE}$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(rf'^xsq:rf:{NO_RE}$') & admins_on_filter & _private)
 async def xsq_refund_ask(_, call):
     no = call.data.split(':')[2]
     o = sql_pay_order.get_order(no)
@@ -263,7 +276,8 @@ async def xsq_refund_ask(_, call):
     else:
         lines.append("1. 订单记为「已退款」或「已拒付」，记操作人、时间、备注")
         lines.append("（主服订单只做标记，不删主服账号、不拉黑；需要可在档案页手动拉黑）")
-    kb = ikb([[('💸 已退款', f'xsq:rk:{no}:r'), ('⚠️ 拒付', f'xsq:rk:{no}:c')],
+    lines += ["", "点下面按钮即执行（之后可以再给这单加备注）。"]
+    kb = ikb([[('💸 确认：已退款', f'xsq:rk:{no}:r'), ('⚠️ 确认：拒付', f'xsq:rk:{no}:c')],
               [('🔙 取消', f'xsq:u:{o.tg}')]])
     await callAnswer(call, '请确认')
     await _show(call, "\n".join(lines), kb)
@@ -305,35 +319,49 @@ async def do_refund(no: str, to_status: str, operator: int, note: str = None):
     return True, "\n".join(done)
 
 
-@bot.on_callback_query(filters.regex(rf'^xsq:rk:{NO_RE}:(r|c)$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(rf'^xsq:rk:{NO_RE}:(r|c)$') & admins_on_filter & _private)
 async def xsq_refund_do(_, call):
+    """确认页上的按钮就是确认：点了直接执行（不等文字输入，免得取消后残留的输入框把下一句话当备注误触发）。"""
     _, _, no, kind = call.data.split(':')
     to_status = STATUS_REFUNDED if kind == 'r' else STATUS_CHARGEBACK
     o = sql_pay_order.get_order(no)
     if o is None or o.status not in REFUNDABLE_STATUSES:
         return await callAnswer(call, '订单不存在或已处理', True)
+    await callAnswer(call, '⏳ 处理中…')
+    ok, result = await do_refund(no, to_status, call.from_user.id, None)
+    rec = xs_lookup.user_record(o.tg)
+    head = '✅ **处理完成**' if ok else '❌ **未完成**'
+    kb = _detail_kb(rec)
+    if ok:
+        kb.inline_keyboard.insert(0, [InlineKeyboardButton('✍️ 给这单加备注', callback_data=f'xsq:rn:{no}')])
+    await _show(call, f"{head}\n{result}\n\n" + xs_lookup.detail_text(rec), kb)
+
+
+@bot.on_callback_query(filters.regex(rf'^xsq:rn:{NO_RE}$') & admins_on_filter & _private)
+async def xsq_refund_note(_, call):
+    """已退款 / 已拒付的订单补一句备注（只改备注，不动别的）。"""
+    no = call.data.split(':')[2]
+    o = sql_pay_order.get_order(no)
+    if o is None or o.status not in REFUND_STATUSES:
+        return await callAnswer(call, '只有已退款 / 已拒付的订单能加备注', True)
+    back = ikb([[('🔙 返回档案', f'xsq:u:{o.tg}')]])
     await callAnswer(call, '✍️ 备注')
-    back = ikb([[('🔙 取消', f'xsq:u:{o.tg}')]])
-    await editMessage(call, f"✍️ 发送备注（如：服务商已退款 / 用户申诉拒付），发送 `-` 不写备注。\n"
-                            f"订单 `{no}` 将记为「{STATUS_NAMES[to_status]}」。取消 /cancel", back)
+    await editMessage(call, f"✍️ 发送订单 `{no}` 的备注（如：服务商已退款 / 用户申诉拒付），取消 /cancel", back)
     txt = await callListen(call, 120, back)
     if txt is False:
         return
     await deleteMessage(txt)
     note = (txt.text or '').strip()
-    if note == '/cancel':
-        text, kb = await _detail_view(o.tg)
-        return await _show(call, text, kb)
-    note = None if note in ('-', '') else note[:200]
-    ok, result = await do_refund(no, to_status, call.from_user.id, note)
-    rec = xs_lookup.user_record(o.tg)
-    head = '✅ **处理完成**' if ok else '❌ **未完成**'
-    await _show(call, f"{head}\n{result}\n\n" + xs_lookup.detail_text(rec), _detail_kb(rec))
+    if note and note != '/cancel':
+        sql_pay_order.set_refund_note(no, note[:200])
+        LOGGER.info(f"【退款标记】管理员 {call.from_user.id} 给 {no} 加备注 {note[:60]!r}")
+    text, kb = await _detail_view(o.tg)
+    await _show(call, text, kb)
 
 
 # ---------- 购买黑名单 ----------
 
-@bot.on_callback_query(filters.regex(r'^xsq:bl:\d{1,5}$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:bl:\d{1,5}$') & admins_on_filter & _private)
 async def xsq_blacklist(_, call):
     page = max(1, int(call.data.split(':')[2]))
     rows, total = sql_pay.blacklist_list(page, BL_PER_PAGE)
@@ -357,7 +385,7 @@ async def xsq_blacklist(_, call):
     await _show(call, text, ikb(kb))
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:(ub|ban):-?\d{1,20}$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:(ub|ban):-?\d{1,20}$') & admins_on_filter & _private)
 async def xsq_ban_ask(_, call):
     _, act, tg = call.data.split(':')
     if act == 'ub':
@@ -370,7 +398,7 @@ async def xsq_ban_ask(_, call):
     await _show(call, text, kb)
 
 
-@bot.on_callback_query(filters.regex(r'^xsq:(ubk|bank):-?\d{1,20}$') & admins_on_filter)
+@bot.on_callback_query(filters.regex(r'^xsq:(ubk|bank):-?\d{1,20}$') & admins_on_filter & _private)
 async def xsq_ban_do(_, call):
     _, act, tg_s = call.data.split(':')
     tg = int(tg_s)
@@ -384,3 +412,8 @@ async def xsq_ban_do(_, call):
     await callAnswer(call, tip, True)
     text, kb = await _detail_view(tg)
     await _show(call, text, kb)
+
+
+@bot.on_callback_query(filters.regex(r'^xsq:') & admins_on_filter & ~_private)
+async def xsq_group_refuse(_, call):
+    await callAnswer(call, '请私聊 bot 使用（档案和订单号不在群里显示）', True)
