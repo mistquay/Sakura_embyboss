@@ -543,7 +543,7 @@ def xs_block(r: XsRow) -> str:
     src = r.source
     src_text = f"{src.long}{'（推断）' if src.inferred else ''}" if src else "-"
     lines = [f"🧪 **{clean(_server_name(r.server_id), 20)}**（`{r.server_id}`）· {r.state}",
-             f"· Emby 用户名 | `{r.name or '-'}`",
+             f"· Emby 用户名 | `{r.name or ('未记录（旧数据，账号已删除）' if r.state == '已删除' else '-')}`",
              f"· 开号 | {_t(r.cr)}",
              f"· 到期 | {_t(r.ex)}",
              f"· 来源 | {src_text}",
@@ -596,7 +596,8 @@ def list_text(sid: str, rows: List[XsRow], profiles: dict, page: int, per: int) 
     for i, r in enumerate(chunk, page * per + 1):
         icon = state_icon.get(r.state, "🎫")
         lines.append(f"{i}. {icon} {who(r.tg, profiles.get(r.tg))} · `{r.tg}`")
-        lines.append(f"    `{r.name or '（待开号）'}` · 开 {_t(r.cr, '%m-%d %H:%M')} · 到 {_t(r.ex, '%m-%d %H:%M')}"
+        shown = r.name or ('（名称未记录）' if r.state == '已删除' else '（待开号）')
+        lines.append(f"    `{shown}` · 开 {_t(r.cr, '%m-%d %H:%M')} · 到 {_t(r.ex, '%m-%d %H:%M')}"
                      f" · {r.source.short if r.source else '-'}{'?' if r.source and r.source.inferred else ''}"
                      f" · {r.open_count}次")
     lines += ["", "图例：🟢正常 🔒封印 ⚫已删除/到期 🎫待开号 · 来源带 ? 为按老数据推断"]
