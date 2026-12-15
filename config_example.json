@@ -126,7 +126,9 @@
     "http_port": 8838,
     "allow_origins": [
       "*"
-    ]
+    ],
+    "webhook_secret": null,
+    "webhook_accept_bot_token": true
   },
   "pay": {
     "status": false,
