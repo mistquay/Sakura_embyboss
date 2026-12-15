@@ -2,7 +2,7 @@
 支付管理端。
 - 支付设置（仅 owner）：/config →「💳 支付设置」。总开关、订单有效分钟、可用支付方式；网关地址、商户号、回调域名只读显示，
   密钥只显示已配置 / 未配置（密钥只能写在 config.json）。
-- 支付订单（管理员）：/config →「🧾 支付订单」或 /pay_order、/pay_orders。查单（订单号 / TG ID，可向网关实时查，只看不改）、
+- 支付订单（管理员）：/config →「🧾 支付订单」或 /pay_order、/pay_orders。查单（订单号 / 平台商品编号 DJ… / TG ID，可向网关实时查，只看不改）、
   按状态 / 日期分页列表、需人工处理列表、重试开通、手动关单；手动补单仅 owner，记录操作人。
 callback_data 前缀 paycfg: / payo:，全部锚定。
 """
@@ -148,6 +148,7 @@ def order_detail_text(o) -> str:
         manual = MANUAL_REASONS[sql_pay_order.MANUAL_GAVE_UP]
     return fit(f"🧾 **订单** `{o.out_trade_no}`\n\n"
             f"· 用户 | [{o.tg}](tg://user?id={o.tg})\n"
+            f"· 平台商品编号 | `{o.goods_no or '-（旧订单，传的是商品名）'}`\n"
             f"· 商品 | #{o.product_id} {o.product_name}（{term_text(o.product_kind, o.days)}）\n"
             f"· 开通动作 | {ACTION_NAMES.get(o.action, o.action)}"
             f"{f'（体验服 {o.server_id}）' if o.server_id else ''}\n"
@@ -240,13 +241,14 @@ def _menu_ikb():
     status_rows = [[(STATUS_NAMES[s], f'payo:l:{s}:1') for s in ORDER_STATUSES[i:i + 3]]
                    for i in range(0, len(ORDER_STATUSES), 3)]
     return ikb(status_rows + [[('📋 全部', 'payo:l:all:1'), ('🛠 需人工处理', 'payo:man:1')],
-                              [('🔍 查单（订单号 / TG ID）', 'payo:q')],
+                              [('🔍 查单（订单号 / DJ编号 / TG ID）', 'payo:q')],
                               [('🗂 查人（体验服 / 群提示码 / 时间点）', 'xsq:f')],
                               [('🔙 返回主控', 'back_config')]])
 
 
-MENU_TEXT = ("🧾 **支付订单**\n\n按状态查看订单列表，或输入订单号 / TG ID 查单。\n"
-             "命令：`/pay_order 订单号或TGID`、`/pay_orders 状态 日期 页码`（状态：all / manual / "
+MENU_TEXT = ("🧾 **支付订单**\n\n按状态查看订单列表，或输入订单号 / 平台商品编号（DJ 开头，支付平台通知里的商品名称）"
+             " / TG ID 查单。\n"
+             "命令：`/pay_order 订单号、DJ编号或TGID`、`/pay_orders 状态 日期 页码`（状态：all / manual / "
              + " / ".join(ORDER_STATUSES) + "，日期如 2026-12-10）")
 
 
@@ -272,19 +274,34 @@ async def payo_manual(_, call):
 
 
 def lookup(query: str):
-    """订单号 → (详情文本, 按钮所需订单)；TG ID → 该用户最近订单列表。"""
+    """订单号 / 平台商品编号（DJ…）→ (订单, None)；编号前缀命中多笔 → (None, 订单列表)；TG ID → 该用户最近订单列表。"""
     query = (query or "").strip()
     if len(query) == 30:
         return sql_pay_order.get_order(query), None
+    if query[:2].upper() == sql_pay_order.GOODS_NO_PREFIX:
+        orders = sql_pay_order.find_orders_by_goods_no(query, limit=PAGE_SIZE)
+        if len(orders) == 1:
+            return orders[0], None
+        return None, (orders or None)
     if query.lstrip('-').isdigit():
         return None, sql_pay_order.get_user_orders(int(query), limit=PAGE_SIZE)
     return None, None
 
 
+NOT_FOUND_TEXT = "⚠️ 没找到。请输入 30 位订单号、DJ 开头的平台商品编号或纯数字 TG ID。"
+
+
+def lookup_title(query: str) -> str:
+    query = (query or "").strip()
+    if query[:2].upper() == sql_pay_order.GOODS_NO_PREFIX:
+        return f"商品编号 {query} 的订单"
+    return f"用户 {query} 最近的订单"
+
+
 @bot.on_callback_query(filters.regex(r'^payo:q$') & admins_on_filter)
 async def payo_query(_, call):
     await callAnswer(call, '🔍 查单')
-    await editMessage(call, "🔍 请输入订单号（30 位）或用户 TG ID，取消点 /cancel")
+    await editMessage(call, "🔍 请输入订单号（30 位）、平台商品编号（DJ 开头）或用户 TG ID，取消点 /cancel")
     txt = await callListen(call, 120, ikb([[('🔙 返回', 'payo:m')]]))
     if txt is False:
         return
@@ -295,9 +312,9 @@ async def payo_query(_, call):
     if order is not None:
         return await editMessage(call, order_detail_text(order), order_detail_ikb(order, call.from_user.id in owners))
     if orders is not None:
-        text, kb = _orders_view(f"用户 {txt.text.strip()} 最近的订单", orders)
+        text, kb = _orders_view(lookup_title(txt.text), orders)
         return await editMessage(call, text, kb)
-    await editMessage(call, '⚠️ 没找到。请输入 30 位订单号或纯数字 TG ID。', ikb([[('🔙 返回', 'payo:m')]]))
+    await editMessage(call, NOT_FOUND_TEXT, ikb([[('🔙 返回', 'payo:m')]]))
 
 
 @bot.on_callback_query(filters.regex(rf'^payo:v:{NO_RE}$') & admins_on_filter)
@@ -388,14 +405,14 @@ async def payo_manual_pay_ok(_, call):
 @bot.on_message(filters.command('pay_order', prefixes) & admins_on_filter)
 async def pay_order_cmd(_, msg):
     if len(msg.command) < 2:
-        return await sendMessage(msg, "用法：`/pay_order 订单号` 或 `/pay_order TGID`")
+        return await sendMessage(msg, "用法：`/pay_order 订单号`、`/pay_order DJ商品编号` 或 `/pay_order TGID`")
     order, orders = lookup(msg.command[1])
     if order is not None:
         return await sendMessage(msg, order_detail_text(order), order_detail_ikb(order, msg.from_user.id in owners))
     if orders is not None:
-        text, kb = _orders_view(f"用户 {msg.command[1]} 最近的订单", orders)
+        text, kb = _orders_view(lookup_title(msg.command[1]), orders)
         return await sendMessage(msg, text, kb)
-    await sendMessage(msg, "⚠️ 没找到。请输入 30 位订单号或纯数字 TG ID。")
+    await sendMessage(msg, NOT_FOUND_TEXT)
 
 
 def parse_list_args(args):

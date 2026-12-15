@@ -110,6 +110,7 @@ class PayOrder(Base):
         Index("ix_pay_order_status_created", "status", "created_at"),
         Index("ix_pay_order_product_tg", "product_id", "tg"),
         Index("ix_pay_order_trade_no", "trade_no"),
+        Index("ux_pay_order_goods_no", "goods_no", unique=True),
     )
     out_trade_no = Column(String(64), primary_key=True, autoincrement=False)
     tg = Column(BigInteger, nullable=False)
@@ -151,6 +152,9 @@ class PayOrder(Base):
     # 管理员标记退款 / 拒付的时间和备注（操作人记在 operator_tg）
     refunded_at = Column(DateTime, nullable=True)
     refund_note = Column(String(255), nullable=True)
+    # 传给支付平台的商品名称（name）：不透明编号 DJ + 下单时间 yyyyMMddHHmmss + 6 位随机数字，平台订单通知里只看到它，
+    # 看不出买的是什么。管理员可按它反查订单。旧订单（传的是真实商品名）为空
+    goods_no = Column(String(32), nullable=True)
 
     @property
     def permanent(self) -> bool:

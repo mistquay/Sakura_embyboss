@@ -1,4 +1,5 @@
 """下单：资格（禁用用户、开关、商品类型、名额）、限流、复用待支付订单、限购、库存预占与退回、网关失败。"""
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -32,7 +33,9 @@ def test_start_order_snapshots_product(db, pay, gateway):
                                                                        "pending")
     sent = gateway.created[0]
     assert sent["notify_url"] == "https://bot.example.com/pay/notify"
-    assert sent["amount"] == Decimal("99.90") and sent["name"] == "年卡"
+    assert sent["amount"] == Decimal("99.90")
+    # 传给平台的商品名称是不透明编号（DJ + 下单时间 + 6 位随机数字），不是真实商品名
+    assert re.fullmatch(r"DJ\d{20}", sent["name"]) and sent["name"] == o.goods_no and "年卡" not in sent["name"]
     # 之后改价、改时长不影响已下的订单
     db.pay.update_product(p.id, price=Decimal("1.00"), days=1, name="改名")
     got = db.order.get_order(o.out_trade_no)

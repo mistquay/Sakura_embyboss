@@ -3,7 +3,8 @@
 
 一个输入框，自动识别、所有可能的匹配都跑一遍再合并：
 - 时间点：「12-13 01:38」「2026-12-13 01:38」「01:38」→ 前后若干分钟内的下单 / 付款 / 开通 / 开号 / 兑换；
-- 订单号（30 位，或其中一段，如列表里显示的末 8 位）、支付平台单号（完整或前缀）；
+- 订单号（30 位，或其中一段，如列表里显示的末 8 位）、支付平台单号（完整或前缀）、
+  平台商品编号（DJ 开头，下单时传给支付平台的商品名称，平台通知里看到的就是它；完整或前缀）；
 - 群提示里的码（前缀即可，如 XREG_zkS；带不带 logo、░ 都行）：付费开通的码记在 pay_order.notice_code，
   真兑换码在 xserver_code（已使用的）；
 - TG ID、@用户名（tg_profile / 订单快照，没有记录时可实时解析）、Emby 用户名（体验服账号 / 开号流水 / 主服）、昵称。
@@ -474,6 +475,10 @@ async def search(text: str, now: Optional[datetime] = None, live: bool = True) -
         for o in orders:
             res.add(o.tg, f"订单号 {o.out_trade_no}")
 
+    if re.fullmatch(r"[Dd][Jj]\d{2,20}", text):
+        for o in sql_pay_order.find_orders_by_goods_no(text):
+            res.add(o.tg, f"平台商品编号 {o.goods_no}（订单 …{o.out_trade_no[-8:]}）")
+
     if re.fullmatch(r"[A-Za-z0-9_\-]{8,64}", text) and not text.isdigit() or (text.isdigit() and len(text) >= 14):
         for o in sql_pay_order.find_orders_by_trade_no(text):
             res.add(o.tg, f"平台单号 {o.trade_no}")
@@ -528,6 +533,8 @@ def order_block(o, index: Optional[int] = None) -> str:
              f"   下单 {_t(o.created_at)} · 付款 {_t(o.paid_at)}",
              f"   开通 {_t(o.fulfilled_at)}",
              f"   平台单号 `{o.trade_no or '-'}`"]
+    if o.goods_no:
+        lines.append(f"   平台商品编号 `{o.goods_no}`")
     if o.notice_code:
         lines.append(f"   群提示码 {clean(o.notice_code, 60)}")
     if o.tg_username or o.tg_name:
@@ -616,7 +623,7 @@ def search_text(res: SearchResult, profiles: dict) -> str:
         return "\n".join(lines)
     lines = [f"🔍 **查找**：`{clean(res.query, 60)}`", ""]
     if not res.hits:
-        lines.append("没找到。可以输入：TG ID、@用户名、Emby 用户名、订单号（或末几位）、平台单号、"
+        lines.append("没找到。可以输入：TG ID、@用户名、Emby 用户名、订单号（或末几位）、平台单号、平台商品编号（DJ…）、"
                      "群提示里的码（如 XREG_zkS）、时间点（如 12-13 01:38）。")
     for tg, reasons in list(res.hits.items())[:20]:
         lines.append(f"· {who(tg, profiles.get(tg))} `{tg}`\n    {clean('；'.join(reasons), 120)}")

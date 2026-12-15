@@ -350,7 +350,11 @@ async def start_order(tg: int, product_id: int, pay_type: str,
             raise PaymentError("创建订单失败")
         no = order.out_trade_no
         try:
-            result = await gateway.create_order(out_trade_no=no, pay_type=pay_type, name=order.product_name,
+            # 传给平台的商品名称只用不透明编号（见 sql_pay_order.gen_goods_no），平台通知里看不出买的是什么；
+            # Bot 里给用户和管理员看的仍是 product_name
+            if not order.goods_no:
+                raise PaymentError("订单缺少商品编号")
+            result = await gateway.create_order(out_trade_no=no, pay_type=pay_type, name=order.goods_no,
                                                 amount=order.amount, notify_url=notify_url, clientip=pay.clientip)
         except Exception as e:
             to_status = STATUS_REJECTED if isinstance(e, PaymentGatewayRejected) else STATUS_FAILED
@@ -359,8 +363,8 @@ async def start_order(tg: int, product_id: int, pay_type: str,
             raise
         await asyncio.to_thread(sql_pay_order.set_order_payment, no, result.trade_no, pay_type, result.kind,
                                 result.value)
-        LOGGER.info(f"下单成功 out_trade_no={log_safe(no)} tg={tg} product={product.id} action={action} "
-                    f"amount={order.amount}")
+        LOGGER.info(f"下单成功 out_trade_no={log_safe(no)} goods_no={order.goods_no} tg={tg} product={product.id} "
+                    f"action={action} amount={order.amount}")
         latest = await asyncio.to_thread(sql_pay_order.get_order, no)
         return StartedOrder(order=latest or order, result=result,
                             expire_at=order.created_at + timedelta(minutes=pay.order_expire_minutes))

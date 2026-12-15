@@ -15,6 +15,7 @@
 
 带 session 参数的函数在调用方事务里执行、不提交；不带的自己开 Session 并提交，异常记日志后返回 None/False。
 """
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
@@ -57,6 +58,16 @@ def gen_out_trade_no() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S") + secrets.token_hex(8)
 
 
+# 传给支付平台的商品名称：DJ + 下单时间 yyyyMMddHHmmss + 6 位随机数字，共 22 位。不带商品名、服务器、天数等任何信息。
+GOODS_NO_PREFIX = "DJ"
+GOODS_NO_RE = re.compile(r"DJ\d{20}")
+
+
+def gen_goods_no(now: Optional[datetime] = None) -> str:
+    now = now or datetime.now()
+    return f"{GOODS_NO_PREFIX}{now.strftime('%Y%m%d%H%M%S')}{secrets.randbelow(10 ** 6):06d}"
+
+
 def _count_user_product(session, tg: int, product_id: int) -> int:
     return int(session.query(func.count(PayOrder.out_trade_no))
                .filter(PayOrder.tg == tg, PayOrder.product_id == product_id,
@@ -86,12 +97,14 @@ def create_order(tg: int, product_id: int, action: str) -> Tuple[str, Optional[P
                 if stock == sql_pay.STOCK_NOT_FOUND:
                     session.rollback()
                     return CREATE_NOT_FOUND, None
+                now = datetime.now()
                 order = PayOrder(
-                    out_trade_no=gen_out_trade_no(), tg=tg, product_id=product.id, product_name=product.name,
+                    out_trade_no=gen_out_trade_no(), goods_no=gen_goods_no(now), tg=tg, product_id=product.id,
+                    product_name=product.name,
                     product_kind=product.kind, action=action, days=product.days, amount=product.price,
                     server_id=product.server_id,
                     status=STATUS_PENDING, stock_reserved=1 if stock == sql_pay.STOCK_RESERVED else 0,
-                    created_at=datetime.now(), fulfill_attempts=0,
+                    created_at=now, fulfill_attempts=0,
                 )
                 session.add(order)
                 session.commit()
@@ -468,6 +481,17 @@ def find_orders_by_trade_no(text: str, limit: int = 20) -> List[PayOrder]:
     with Session() as session:
         return (session.query(PayOrder)
                 .filter(or_(PayOrder.trade_no == text, PayOrder.trade_no.like(like_prefix(text), escape="\\")))
+                .order_by(PayOrder.created_at.desc()).limit(limit).all())
+
+
+def find_orders_by_goods_no(text: str, limit: int = 20) -> List[PayOrder]:
+    """按传给支付平台的商品编号（DJ…）查：完全一致或前缀，不分大小写。"""
+    text = (text or "").strip().upper()
+    if len(text) < 4 or not text.startswith(GOODS_NO_PREFIX):
+        return []
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(or_(PayOrder.goods_no == text, PayOrder.goods_no.like(like_prefix(text), escape="\\")))
                 .order_by(PayOrder.created_at.desc()).limit(limit).all())
 
 
