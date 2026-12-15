@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from pyrogram import filters
 from pyrogram.errors import FloodWait
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from bot import bot, prefixes, bot_photo, LOGGER, sakura_b
 from bot.func_helper.msg_utils import sendMessage, deleteMessage, ask_return
 from bot.func_helper.filters import admins_on_filter
@@ -196,7 +196,8 @@ async def call_all(_, msg):
     elif call.text == '2':
         chat_members = get_all_emby(Emby.tg is not None)
     elif call.text == '1':
-        chat_members = get_all_emby(Emby.embyid is not None)
+        # 必须用 SQL 表达式：Python 的 `Emby.embyid is not None` 恒为 True，等于不过滤，会发给所有人
+        chat_members = get_all_emby(and_(Emby.embyid.isnot(None), Emby.embyid != ''))
     reply = await msg.reply('开始执行发送......')
     a = 0
     start = time.perf_counter()
