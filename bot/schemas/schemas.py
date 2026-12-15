@@ -130,6 +130,11 @@ class API(BaseModel):
     http_url: Optional[str] = "0.0.0.0"
     http_port: Optional[int] = 8838
     allow_origins: Optional[List[Union[str, int]]] = None
+    # Emby / FYMS webhook（/emby/webhook/*?token=...）专用口令。不配则沿用 bot_token（旧行为）。
+    # 配了之后把发送方的 webhook 地址改成 ?token=<webhook_secret>，全部换完再把 webhook_accept_bot_token 改成 false，
+    # 这样 bot_token 就不用再出现在 webhook URL 里（会被反代 / 隧道 / 发送方日志记下来）。
+    webhook_secret: Optional[str] = None
+    webhook_accept_bot_token: bool = True  # 配了 webhook_secret 时，是否仍接受 bot_token（切换过渡期用）
 
     def __init__(self, **data):
         super().__init__(**data)

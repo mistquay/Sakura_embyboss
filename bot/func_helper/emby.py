@@ -13,6 +13,7 @@ from bot import emby_url, emby_api, emby_block, extra_emby_libs, LOGGER
 from bot.sql_helper.sql_emby import sql_update_emby, Emby
 from bot.func_helper.utils import pwd_create, convert_runtime, cache, Singleton
 from bot.func_helper.emby_stats import PlaybackStatsMixin
+from bot.func_helper.log_redact import redact_text
 
 
 def create_policy(admin=False, disable=False, limit: int = 2, block: list = None):
@@ -217,19 +218,19 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
                             except Exception:
                                 pass
                             
-                            LOGGER.warning(f"API请求失败: {method} {url} - {error_msg}")
+                            LOGGER.warning(f"API请求失败: {method} {redact_text(url)} - {redact_text(error_msg)}")
                             return EmbyApiResult(False, error=error_msg)
             
             except asyncio.TimeoutError:
-                LOGGER.warning(f"请求超时 (尝试 {attempt + 1}/{self.max_retries}): {url}")
+                LOGGER.warning(f"请求超时 (尝试 {attempt + 1}/{self.max_retries}): {redact_text(url)}")
                 if attempt == self.max_retries - 1:
                     return EmbyApiResult(False, error="请求超时")
                 await asyncio.sleep(1 * (attempt + 1))  # 指数退避
             
             except aiohttp.ClientError as e:
-                LOGGER.error(f"网络请求异常 (尝试 {attempt + 1}/{self.max_retries}): {str(e)}")
+                LOGGER.error(f"网络请求异常 (尝试 {attempt + 1}/{self.max_retries}): {redact_text(str(e))}")
                 if attempt == self.max_retries - 1:
-                    return EmbyApiResult(False, error=f"网络请求失败: {str(e)}")
+                    return EmbyApiResult(False, error=f"网络请求失败: {redact_text(str(e))}")
                 await asyncio.sleep(1 * (attempt + 1))
             
             except Exception as e:

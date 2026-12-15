@@ -13,6 +13,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from .api import emby_api_route, user_api_route, auth_api_route, pay_api_route
 from bot import api as config_api, LOGGER
+from bot.func_helper.log_redact import install_uvicorn_redaction
 
 
 class Web:
@@ -60,6 +61,8 @@ class Web:
         self.web_api = uvicorn.Server(
             config=uvicorn.Config(self.app, host=config_api.http_url, port=config_api.http_port)
         )
+        # uvicorn.Config 初始化时重配了 logging，之后再挂脱敏过滤器：访问日志里查询串的 token / api_key 等替换成 ***
+        install_uvicorn_redaction()
         server_config = self.web_api.config
         if not server_config.loaded:
             server_config.load()  # 加载配置
