@@ -7,11 +7,11 @@ from datetime import timedelta
 
 from pyrogram import filters
 from pyrogram.errors import FloodWait
-from sqlalchemy import and_, or_
+from sqlalchemy import or_
 from bot import bot, prefixes, bot_photo, LOGGER, sakura_b
 from bot.func_helper.msg_utils import sendMessage, deleteMessage, ask_return
 from bot.func_helper.filters import admins_on_filter
-from bot.sql_helper.sql_emby import get_all_emby, Emby, sql_update_embys, sql_clear_emby_iv
+from bot.sql_helper.sql_emby import get_all_emby, Emby, sql_update_embys, sql_clear_emby_iv, emby_has_account
 
 
 @bot.on_message(filters.command('renewall', prefixes) & admins_on_filter)
@@ -191,27 +191,46 @@ async def call_all(_, msg):
                          text='回复 `1` - 仅公告账户的人\n回复 `2` - 公告全体成员\n取消请 /cancel',
                          timer=600)
 
-    if not call or call.text == '/cancel':
+    choice = (call.text or '').strip() if call else ''
+    if not call or choice == '/cancel':
         return await msg.reply('好的,您已取消操作.')
-    elif call.text == '2':
-        chat_members = get_all_emby(Emby.tg is not None)
-    elif call.text == '1':
-        # 必须用 SQL 表达式：Python 的 `Emby.embyid is not None` 恒为 True，等于不过滤，会发给所有人
-        chat_members = get_all_emby(and_(Emby.embyid.isnot(None), Emby.embyid != ''))
+    if choice not in ('1', '2'):
+        return await msg.reply(f'没有这个选项：只能回复 `1` 或 `2`。本次公告已取消，请重新发送 /callall。')
+    if choice == '1':
+        chat_members = get_all_emby(emby_has_account())
+    else:
+        chat_members = get_all_emby(Emby.tg.isnot(None))
+    if chat_members is None:
+        return await msg.reply('读取用户列表失败，本次公告未发送，请稍后重试。')
     reply = await msg.reply('开始执行发送......')
-    a = 0
+    ok = fail = 0
     start = time.perf_counter()
     for member in chat_members:
-        try:
-            a += 1
-            await m.copy(member.tg)
-        except FloodWait as f:
-            LOGGER.warning(str(f))
-            await asyncio.sleep(f.value * 1.2)
-            return await m.copy(member.tg)
-        except Exception as e:
-            LOGGER.warning(str(e))
+        if await _copy_with_floodwait(m, member.tg):
+            ok += 1
+        else:
+            fail += 1
     end = time.perf_counter()
     times = end - start
-    await reply.edit(f'消息发送完毕\n\n共计：{a} 次，用时 {times:.3f} s')
-    LOGGER.info(f'【群发消息】：{msg.from_user.first_name} 消息发送完毕 - 共计：{a} 次，用时 {times:.3f} s')
+    group_name = '有账户的用户' if choice == '1' else '全体成员'
+    await reply.edit(f'消息发送完毕（{group_name}）\n\n成功：{ok} 人\n失败：{fail} 人\n用时 {times:.3f} s')
+    LOGGER.info(f'【群发消息】：{msg.from_user.first_name} 消息发送完毕（{group_name}）- 成功 {ok} 人，失败 {fail} 人，用时 {times:.3f} s')
+
+
+CALLALL_FLOODWAIT_RETRIES = 3
+
+
+async def _copy_with_floodwait(m, chat_id) -> bool:
+    """把公告复制给一个人；遇到 FloodWait 按要求的秒数等待后重试这个人（最多 3 次），然后继续发下一个，不中止整次群发。"""
+    for _ in range(CALLALL_FLOODWAIT_RETRIES + 1):
+        try:
+            await m.copy(chat_id)
+            return True
+        except FloodWait as f:
+            LOGGER.warning(f'【群发消息】FloodWait，等待 {f.value} s 后重试 {chat_id}')
+            await asyncio.sleep(f.value)
+        except Exception as e:
+            LOGGER.warning(f'【群发消息】发送给 {chat_id} 失败：{e}')
+            return False
+    LOGGER.warning(f'【群发消息】{chat_id} 多次 FloodWait，跳过')
+    return False

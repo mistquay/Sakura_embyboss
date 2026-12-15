@@ -4,7 +4,7 @@
 from bot.sql_helper import Base, Session
 from sqlalchemy import Column, BigInteger, String, DateTime, Integer, case
 from sqlalchemy import func
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from bot import LOGGER
 
 
@@ -25,6 +25,12 @@ class Emby(Base):
     us = Column(Integer, default=0)
     iv = Column(Integer, default=0)
     ch = Column(DateTime, nullable=True)
+
+
+def emby_has_account():
+    """查询条件：有 Emby 账户（embyid 非空且不是空串）。
+    注意不能写成 `Emby.embyid is not None`：那是 Python 的身份判断，恒为 True，filter(True) 等于不过滤。"""
+    return and_(Emby.embyid.isnot(None), Emby.embyid != '')
 
 
 def sql_managed_emby_ids():

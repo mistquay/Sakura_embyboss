@@ -1,6 +1,6 @@
 from bot import LOGGER
 from bot.sql_helper.sql_favorites import sql_add_favorites, sql_clear_favorites
-from bot.sql_helper.sql_emby import get_all_emby, Emby
+from bot.sql_helper.sql_emby import get_all_emby, emby_has_account
 from bot.func_helper.emby import emby
 
 
@@ -11,7 +11,7 @@ async def sync_favorites():
     LOGGER.info("开始同步用户Emby收藏记录...")
     try:
         # 获取所有Emby用户
-        users = get_all_emby(Emby.embyid is not None)
+        users = get_all_emby(emby_has_account())
         if not users:
             LOGGER.warning("没有找到Emby用户")
             return
