@@ -18,7 +18,7 @@ from bot.payments import qr_messages, service, xserver_goods
 from bot.payments.base import PaymentConfigError, PaymentError, PaymentGatewayRejected, log_safe
 from bot.payments.fulfill import awaiting_register_order
 from bot.payments.qr_messages import PAY_TYPE_NAMES, pay_way_text
-from bot.schemas.usdt_chains import TRADE_TYPES, info as chain_info, label as chain_label
+from bot.schemas.usdt_chains import TRADE_TYPES, button_label, info as chain_info, label as chain_label
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay, sql_pay_order
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
@@ -200,6 +200,15 @@ def _usdt_choices(pay):
     return [t for t in pay.usdt.enabled_trade_types() if t in TRADE_TYPES]
 
 
+def _network_lines(choices) -> str:
+    """选网络页正文里的网络说明：· USDT · TRC20（波场 TRON）。按钮上只放短名。"""
+    lines = []
+    for t in choices:
+        i = chain_info(t)
+        lines.append(f"· {chain_label(t)}" + (f"（{i.network}）" if i.network != i.short else ""))
+    return "\n".join(lines)
+
+
 @bot.on_callback_query(filters.regex(r'^pay:u:\d+$') & user_in_group_on_filter)
 async def pay_usdt_network(_, call):
     """选了 USDT：选转账网络。"""
@@ -220,9 +229,10 @@ async def pay_usdt_network(_, call):
     text = (f"💲 **USDT 付款 · 选择转账网络**\n\n{_product_line(product)}\n\n"
             f"按下单时的汇率把 {product.price} 元换算成 USDT，"
             f"下一步会给出收款地址和精确到小数的应付数额，{pay.usdt.expire_minutes} 分钟内有效。\n\n"
+            f"可选网络：\n{_network_lines(choices)}\n\n"
             f"⚠️ 请选择你**实际要用来转账的网络**：只能用所选网络转账，转错网络无法到账。")
-    buttons = [(f"{chain_label(t)}（{chain_info(t).network}）", f'pay:uc:{product_id}:{t}') for t in choices]
-    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    # 每行一个按钮、文字尽量短：两个一行在手机窄屏上会被截断
+    rows = [[(button_label(t), f'pay:uc:{product_id}:{t}')] for t in choices]
     rows.append([('🔙 返回', f'pay:p:{product_id}')])
     await editMessage(call, fit(text), ikb(rows))
 

@@ -21,7 +21,7 @@ from bot.func_helper.msg_utils import callAnswer, callListen, editMessage, sendM
 from bot.payments import gateways, reconcile, service
 from bot.payments.base import PaymentConfigError, log_safe
 from bot.payments.qr_messages import PAY_TYPE_NAMES, pay_way_text
-from bot.schemas.usdt_chains import TRADE_TYPES, info as chain_info, label as chain_label, tx_url
+from bot.schemas.usdt_chains import TRADE_TYPES, info as chain_info, label as chain_label, short_label, tx_url
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay_order
 from bot.sql_helper.sql_pay import (ACTION_NAMES, CHANNEL_USDT, ORDER_STATUSES, REFUNDABLE_STATUSES, STATUS_NAMES,
@@ -190,7 +190,8 @@ def _usdt_text() -> str:
 
 def _usdt_ikb():
     u = service.pay_config().usdt
-    chain_btns = [(f"{'✅' if t in u.trade_types else '❎'} {chain_label(t)}", f'paycfg:uc:{t}') for t in u.chain_choices
+    # 两个一行，按钮只写网络短名（TRC20 / USDC TRC20），手机上不截断；全称见上方「启用网络」
+    chain_btns = [(f"{'✅' if t in u.trade_types else '❎'} {short_label(t)}", f'paycfg:uc:{t}') for t in u.chain_choices
                   if t in TRADE_TYPES]
     rows = [[(f"{'✅' if u.status else '❎'} USDT 开关", 'paycfg:ust')]]
     rows += [chain_btns[i:i + 2] for i in range(0, len(chain_btns), 2)]
@@ -323,7 +324,9 @@ async def paycfg_usdt_min_input(_, call):
 async def paycfg_usdt_expire_menu(_, call):
     u = service.pay_config().usdt
     await callAnswer(call, '⏱ 订单有效')
-    rows = [[(f"{'✅ ' if u.expire_minutes == m else ''}{m} 分钟", f'paycfg:uexp:{m}') for m in USDT_EXPIRE_CHOICES]]
+    # 三个一行（五个挤一行在手机上会截断）
+    rows = [[(f"{'✅ ' if u.expire_minutes == m else ''}{m} 分钟", f'paycfg:uexp:{m}')
+             for m in USDT_EXPIRE_CHOICES[i:i + 3]] for i in range(0, len(USDT_EXPIRE_CHOICES), 3)]
     rows.append([('🔙 返回', 'paycfg:u')])
     await editMessage(call, "⏱ **USDT 订单有效分钟**\n\n从交易所提币常要十几分钟，建议 30 分钟。超时后 BEpusdt 不再"
                             f"匹配转账，超时才转的钱不会自动到账。\n\n当前：{u.expire_minutes} 分钟。请选择：", ikb(rows))

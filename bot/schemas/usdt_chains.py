@@ -58,6 +58,28 @@ def label(trade_type: Optional[str]) -> str:
     return f"{i.coin} · {i.short}" if i else (trade_type or "-")
 
 
+# 按钮上网络简称后面的短注释（手机窄屏放得下）；没列的只显示简称，全称写在正文里
+_BUTTON_NOTE = {"TRC20": "波场 TRON", "BEP20": "BSC", "ERC20": "以太坊", "X Layer": "OKX"}
+
+
+def short_label(trade_type: Optional[str]) -> str:
+    """管理面板并排按钮用的最短名：USDT 只写网络（TRC20），其他币种带币名（USDC TRC20）。未知类型原样返回。"""
+    i = info(trade_type)
+    if not i:
+        return trade_type or "-"
+    return i.short if i.coin == "USDT" else f"{i.coin} {i.short}"
+
+
+def button_label(trade_type: Optional[str]) -> str:
+    """用户选网络按钮（每行一个）：TRC20 · 波场 TRON、BEP20 · BSC、Polygon、Solana；USDC 前面带币名。"""
+    i = info(trade_type)
+    if not i:
+        return trade_type or "-"
+    base = i.short if i.coin == "USDT" else f"{i.coin} · {i.short}"
+    note = _BUTTON_NOTE.get(i.short)
+    return f"{base} · {note}" if note else base
+
+
 def tx_url(trade_type: Optional[str], tx_hash: Optional[str]) -> Optional[str]:
     i = info(trade_type)
     if not i or not i.explorer or not tx_hash:

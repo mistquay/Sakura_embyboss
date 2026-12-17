@@ -200,6 +200,10 @@ def test_usdt_config_defaults_validation_and_rate():
     assert PayUsdt(markup_percent=0).rate_param() == "~1"          # 按市价
     assert PayUsdt(markup_percent=-2).rate_param() == "~1.0204"    # 少付 2%
     assert PayUsdt(markup_percent=5).rate_param() == "~0.9524"
+    from bot.schemas.usdt_chains import button_label, short_label
+    assert button_label("usdt.erc20") == "ERC20 · 以太坊" and button_label("usdc.trc20") == "USDC · TRC20 · 波场 TRON"
+    assert short_label("usdt.bep20") == "BEP20" and short_label("usdc.base") == "USDC Base"
+    assert button_label("foo.bar") == short_label("foo.bar") == "foo.bar"
     for bad in (dict(trade_types=["usdt.foo"]), dict(expire_minutes=2), dict(expire_minutes=61),
                 dict(markup_percent=99), dict(min_amount=-1), dict(min_amount="abc")):
         with pytest.raises(ValueError):

@@ -64,6 +64,10 @@ def test_user_usdt_flow(uui, db):
     net_text = uui.last("edit")[1]  # 用户侧只说按汇率换算，不出现多付 / 少付 / 市价 / 百分比
     assert "按下单时的汇率把 60.00 元换算成 USDT" in net_text
     assert not any(w in net_text for w in ("多付", "少付", "市价", "上浮", "下浮", "%"))
+    # 选网络按钮每行一个、文字短（手机窄屏不截断），网络全称放正文
+    kb = uui.last("edit")[2].inline_keyboard
+    assert [[b.text for b in row] for row in kb[:-1]] == [["TRC20 · 波场 TRON"], ["BEP20 · BSC"], ["Polygon"], ["Solana"]]
+    assert "USDT · TRC20（波场 TRON）" in net_text and "USDT · Polygon（Polygon PoS）" in net_text
 
     assert click(USER, f"pay:uc:{good.id}:{TRC}") == "pay_usdt_create"
     o = db.order.get_user_orders(USER)[0]
@@ -102,6 +106,9 @@ def test_owner_usdt_settings_buttons(uui):
     text = uui.last("edit")[1]
     assert "用户多付 2%" in text and "50.00 元" in text and "已配置" in text and "bepusdt-test-token" not in text
     assert "paycfg:uc:usdt.trc20" in uui.callbacks()
+    chain_rows = [[b.text for b in row] for row in uui.last("edit")[2].inline_keyboard
+                  if row[0].callback_data.startswith("paycfg:uc:")]
+    assert chain_rows == [["✅ TRC20", "✅ BEP20"], ["✅ Polygon", "✅ Solana"]]
 
     click(OWNER, "paycfg:uc:usdt.solana")
     assert "usdt.solana" not in u.trade_types and uui.saves
@@ -126,6 +133,8 @@ def test_owner_usdt_settings_buttons(uui):
     click(OWNER, "paycfg:umin:in")
     assert u.min_amount == Decimal("88.80") and "请输入" in uui.last("edit")[1]
 
+    click(OWNER, "paycfg:uexp")
+    assert [len(row) for row in uui.last("edit")[2].inline_keyboard] == [3, 2, 1]  # 三个一行 + 返回
     click(OWNER, "paycfg:uexp:45")
     assert u.expire_minutes == 45
 
