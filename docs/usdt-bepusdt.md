@@ -93,7 +93,31 @@ docker run --rm --network sakura_embyboss_yqb_default -e TRONGRID_KEY \
 unset TRONGRID_KEY
 ```
 
-### 3.2 收款地址
+### 3.2 主人填 BSC / Polygon 的 Alchemy RPC（BEP20 必需）
+
+BEpusdt 内置的 BSC、Polygon 公共节点（nodies.app）现在要求付费订阅，免 Key 的公共 BSC 节点都限流或禁用 eth_getLogs，
+扫不了块。上线时：**BEP20 在面板里先关**；Polygon 先用免 Key 的 `https://polygon.drpc.org` 过渡（偶尔限流）。
+
+1. 注册 https://www.alchemy.com/ （免费额度每月 3 亿 CU，够两条链扫块），建一个 App，在 Networks 里勾选
+   **BNB Smart Chain Mainnet** 和 **Polygon PoS Mainnet**，复制 API Key。
+2. RPC 地址：
+   - BSC：`https://bnb-mainnet.g.alchemy.com/v2/<Key>`
+   - Polygon：`https://polygon-mainnet.g.alchemy.com/v2/<Key>`
+3. 填写（二选一）：
+   - 后台：SSH 隧道登录后「系统管理」→「区块节点」→ BSC / Polygon，分别填上面两个地址，保存。
+   - 服务器脚本（屏幕不显示 Key）：
+     ```bash
+     cd /root/Sakura_embyboss_yqb/bepusdt
+     read -rs ALCHEMY_KEY
+     export BSC_RPC="https://bnb-mainnet.g.alchemy.com/v2/$ALCHEMY_KEY" POLYGON_RPC="https://polygon-mainnet.g.alchemy.com/v2/$ALCHEMY_KEY"
+     A="docker run --rm --network sakura_embyboss_yqb_default -e BSC_RPC -e POLYGON_RPC -v $PWD/secrets.json:/s.json:ro -v $PWD/bep_admin.py:/a.py:ro --entrypoint python ghcr.io/mistquay/sakura_embyboss:latest /a.py /s.json http://bepusdt:8080"
+     $A set-conf rpc_endpoint_bsc env:BSC_RPC
+     $A set-conf rpc_endpoint_polygon env:POLYGON_RPC
+     unset ALCHEMY_KEY BSC_RPC POLYGON_RPC
+     ```
+4. 填好后告诉管理员：在 Bot 面板「💲 USDT 收款」里把 USDT · BEP20 打开，按第 5 节各测一笔。
+
+### 3.3 收款地址
 
 后台「钱包管理」→ 添加，或用同一个脚本：
 ```bash
