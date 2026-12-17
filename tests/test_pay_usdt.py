@@ -200,8 +200,6 @@ def test_usdt_config_defaults_validation_and_rate():
     assert PayUsdt(markup_percent=0).rate_param() == "~1"          # 按市价
     assert PayUsdt(markup_percent=-2).rate_param() == "~1.0204"    # 少付 2%
     assert PayUsdt(markup_percent=5).rate_param() == "~0.9524"
-    assert PayUsdt(markup_percent=2).markup_text() == "按市价多付 2%"
-    assert PayUsdt(markup_percent=-1.5).markup_text() == "按市价少付 1.5%"
     for bad in (dict(trade_types=["usdt.foo"]), dict(expire_minutes=2), dict(expire_minutes=61),
                 dict(markup_percent=99), dict(min_amount=-1), dict(min_amount="abc")):
         with pytest.raises(ValueError):

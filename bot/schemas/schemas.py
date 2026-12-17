@@ -268,12 +268,6 @@ class PayUsdt(BaseModel):
         text = format(factor.normalize(), "f")
         return f"~{text}"
 
-    def markup_text(self) -> str:
-        p = self.markup_percent
-        if p == 0:
-            return "按市价"
-        return f"按市价{'多' if p > 0 else '少'}付 {format(abs(p).normalize(), 'f')}%"
-
 
 class Pay(BaseModel):
     """

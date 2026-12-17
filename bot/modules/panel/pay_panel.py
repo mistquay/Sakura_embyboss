@@ -218,7 +218,7 @@ async def pay_usdt_network(_, call):
         return await callAnswer(call, 'USDT 付款暂不可用，请选择其他支付方式。', True)
     await callAnswer(call, '💲 USDT')
     text = (f"💲 **USDT 付款 · 选择转账网络**\n\n{_product_line(product)}\n\n"
-            f"按下单时的汇率把 {product.price} 元换算成 USDT（{pay.usdt.markup_text()}），"
+            f"按下单时的汇率把 {product.price} 元换算成 USDT，"
             f"下一步会给出收款地址和精确到小数的应付数额，{pay.usdt.expire_minutes} 分钟内有效。\n\n"
             f"⚠️ 请选择你**实际要用来转账的网络**：只能用所选网络转账，转错网络无法到账。")
     buttons = [(f"{chain_label(t)}（{chain_info(t).network}）", f'pay:uc:{product_id}:{t}') for t in choices]

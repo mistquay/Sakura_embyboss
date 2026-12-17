@@ -61,7 +61,9 @@ def test_user_usdt_flow(uui, db):
     assert click(USER, f"pay:u:{good.id}") == "pay_usdt_network"
     assert uui.callbacks() == [f"pay:uc:{good.id}:usdt.trc20", f"pay:uc:{good.id}:usdt.bep20",
                                f"pay:uc:{good.id}:usdt.polygon", f"pay:uc:{good.id}:usdt.solana", f"pay:p:{good.id}"]
-    assert "按市价多付 2%" in uui.last("edit")[1]
+    net_text = uui.last("edit")[1]  # 用户侧只说按汇率换算，不出现多付 / 少付 / 市价 / 百分比
+    assert "按下单时的汇率把 60.00 元换算成 USDT" in net_text
+    assert not any(w in net_text for w in ("多付", "少付", "市价", "上浮", "下浮", "%"))
 
     assert click(USER, f"pay:uc:{good.id}:{TRC}") == "pay_usdt_create"
     o = db.order.get_user_orders(USER)[0]
