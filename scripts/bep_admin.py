@@ -75,7 +75,8 @@ def main():
         print(key, r.get("code"), r.get("msg"))
     elif cmd == "get-conf":
         r = a.req("/api/conf/get", {"key": args[0]})
-        v = (r.get("data") or {}) if isinstance(r.get("data"), dict) else r.get("data")
+        d = r.get("data")
+        v = d.get("value") if isinstance(d, dict) else d
         print(args[0], "已设置" if v else "未设置")
     elif cmd == "dashboard":
         r = a.req("/api/dashboard/home", {})
