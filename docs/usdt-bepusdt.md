@@ -86,6 +86,7 @@ BEpusdt 官方强烈建议配置（免费，https://www.trongrid.io/register →
 ```bash
 cd /root/Sakura_embyboss_yqb/bepusdt
 read -rs TRONGRID_KEY && export TRONGRID_KEY       # 粘贴 Key 后回车，屏幕上不显示
+# bep_admin.py 来自仓库 scripts/bep_admin.py，部署时已放在 bepusdt 目录
 docker run --rm --network sakura_embyboss_yqb_default -e TRONGRID_KEY \
   -v $PWD/secrets.json:/s.json:ro -v $PWD/bep_admin.py:/a.py:ro --entrypoint python \
   ghcr.io/mistquay/sakura_embyboss:latest /a.py /s.json http://bepusdt:8080 \
@@ -100,7 +101,7 @@ BEpusdt 内置的 BSC、Polygon 公共节点（nodies.app）现在要求付费�
 
 1. 注册 https://www.alchemy.com/ （免费额度每月 3 亿 CU，够两条链扫块），建一个 App，在 Networks 里勾选
    **BNB Smart Chain Mainnet** 和 **Polygon PoS Mainnet**，复制 API Key。
-2. RPC 地址：
+2. RPC 地址（以 Alchemy 控制台里显示的 Endpoint 为准，直接复制；下面是常见格式）：
    - BSC：`https://bnb-mainnet.g.alchemy.com/v2/<Key>`
    - Polygon：`https://polygon-mainnet.g.alchemy.com/v2/<Key>`
 3. 填写（二选一）：
@@ -151,7 +152,7 @@ $A wallets
    订单详情里有交易哈希，点浏览器链接能看到这笔转账。
 6. 四条链都通过后，按需要恢复最低金额 / 删除测试商品，正式打开 USDT。
 
-若某条链迟迟不到账：订单详情点「🔄 向 BEpusdt 查单」；BEpusdt 日志 `docker logs --tail 200 bepusdt` 里看该网络有无报错
+若某条链迟迟不到账：订单详情点「🔄 向 BEpusdt 查单」；看 BEpusdt 扫块日志 `tail -n 200 /root/Sakura_embyboss_yqb/bepusdt/log/task.log`（不要用 `docker logs bepusdt`，避免把首次启动信息带出来）里该网络有无报错
 （公共节点限流时 TRON 建议填 TronGrid Key，EVM / Solana 可在后台「区块节点」换自有 RPC）。
 
 ## 6. 回滚
@@ -165,5 +166,6 @@ $A wallets
    docker compose up -d --no-deps embyboss
    ```
    旧代码不认识新迁移号，必须先把 alembic_version 改回 08；新加的 4 列旧代码不读，留着无害。`config.json` 里的
-   `pay.usdt` 段旧代码会忽略。
+   `pay.usdt` 段旧代码会忽略，但旧代码一旦保存配置（改任何面板设置）就会把这段删掉；BEpusdt 对接令牌另存在
+   `bepusdt/secrets.json`，再升级时从那里补回即可。部署前的 config.json 和数据库备份在 `backup-20261217-usdt/`。
 3. 不再需要 BEpusdt 时：`docker compose stop bepusdt`（数据在 ./bepusdt/data，可留存）。
