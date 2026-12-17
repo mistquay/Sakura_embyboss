@@ -64,6 +64,8 @@ REFUNDABLE_STATUSES = (STATUS_PAID, STATUS_FULFILLED)
 REFUND_STATUSES = (STATUS_REFUNDED, STATUS_CHARGEBACK)
 # 这些状态的订单之后收到付款时照常转为 paid（钱已收到，不能丢单）
 LATE_PAYABLE_STATUSES = (STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_REJECTED)
+# 付款通道（pay_order.pay_channel）：空 = 易支付
+CHANNEL_USDT = "usdt"
 # 计入「每人限购」的状态
 LIMIT_COUNTED_STATUSES = (STATUS_PENDING, STATUS_PAID, STATUS_FULFILLED)
 
@@ -111,6 +113,7 @@ class PayOrder(Base):
         Index("ix_pay_order_product_tg", "product_id", "tg"),
         Index("ix_pay_order_trade_no", "trade_no"),
         Index("ux_pay_order_goods_no", "goods_no", unique=True),
+        Index("ix_pay_order_crypto_tx_hash", "crypto_tx_hash"),
     )
     out_trade_no = Column(String(64), primary_key=True, autoincrement=False)
     tg = Column(BigInteger, nullable=False)
@@ -155,10 +158,20 @@ class PayOrder(Base):
     # 传给支付平台的商品名称（name）：不透明编号 DJ + 下单时间 yyyyMMddHHmmss + 6 位随机数字，平台订单通知里只看到它，
     # 看不出买的是什么。管理员可按它反查订单。旧订单（传的是真实商品名）为空
     goods_no = Column(String(32), nullable=True)
+    # 付款通道：空 = 易支付（老订单和易支付订单都是空）；usdt = BEpusdt。USDT 订单的 pay_type 存交易类型（如 usdt.trc20），
+    # trade_no 存 BEpusdt 的 trade_id
+    pay_channel = Column(String(16), nullable=True)
+    crypto_amount = Column(String(40), nullable=True)    # 应付（= 实收）加密货币数额，BEpusdt 原样返回的字符串，如 6.93
+    crypto_address = Column(String(128), nullable=True)  # 收款地址
+    crypto_tx_hash = Column(String(128), nullable=True)  # 链上交易哈希（到账后才有；Solana 签名约 88 字符）
 
     @property
     def permanent(self) -> bool:
         return self.days is None
+
+    @property
+    def is_usdt(self) -> bool:
+        return self.pay_channel == CHANNEL_USDT
 
     def __repr__(self):
         return (f"<PayOrder {self.out_trade_no} tg={self.tg} product={self.product_id} action={self.action} "

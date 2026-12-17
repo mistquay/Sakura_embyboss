@@ -17,12 +17,18 @@ V2 额外规则（来自平台文档 / 官方 SDK，见 bot/payments/epay_v2_gat
 - 成功或幂等命中：200 success；trade_status 非成功：200 success（不改订单）
 - 通道未配置 / 公钥格式不对：403 fail；验签 / pid / 参数 / 未知订单 / 金额不符 / 查单未支付：400 fail；内部错误：500 fail
 日志只记订单号和结果，不记完整查询串（含 sign）。
+
+USDT（自建 BEpusdt）回调 /pay/usdt/notify（POST JSON），只给内网的 BEpusdt 用（pay.usdt.notify_url 填 docker
+网络内地址，不经公网）。校验：通道已配置令牌 → MD5 签名（BEpusdt 对接令牌）→ 订单号 / trade_id / 金额 / 数额 / 地址
+→ 向 BEpusdt 查单二次确认 → handle_paid（锁单、幂等）。详见 bot/payments/usdt_service.py。
+响应：已处理 / 幂等 / 等待中 / 超时：200 ok；令牌未配置：403；验签或参数 / 订单 / 金额不对：400；查单失败或内部错误：500
+（BEpusdt 只看 HTTP 200，失败时按退避重推）。
 """
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
 from bot import LOGGER
-from bot.payments import epay_v2_gateway, service
+from bot.payments import bepusdt_gateway, epay_v2_gateway, service, usdt_service
 from bot.payments.base import PaymentConfigError, log_safe
 from bot.payments.epay_gateway import is_notify_success, verify
 
@@ -137,3 +143,29 @@ async def pay_notify(request: Request):
                                        notify_raw=params, source=service.SOURCE_NOTIFY)
     LOGGER.info(f"支付回调处理完成 out_trade_no={no_log} result={result}")
     return _reply_for(result)
+
+
+USDT_NOTIFY_MAX_BODY = 16 * 1024
+
+
+@route.post("/usdt/notify", response_class=PlainTextResponse)
+async def usdt_notify(request: Request):
+    pay = service.pay_config()
+    token = pay.usdt.api_token_value()
+    if not token:
+        LOGGER.warning("USDT 回调被拒：pay.usdt.api_token 未配置")
+        return PlainTextResponse(FAIL, status_code=403)
+    body = await request.body()
+    if len(body) > USDT_NOTIFY_MAX_BODY:
+        LOGGER.warning(f"USDT 回调被拒：正文过大 {len(body)} 字节")
+        return PlainTextResponse(FAIL, status_code=400)
+    params = bepusdt_gateway.parse_notify(body, token)
+    if params is None:
+        LOGGER.warning("USDT 回调被拒：不是 JSON 或验签失败")
+        return PlainTextResponse(FAIL, status_code=400)
+    result = await usdt_service.handle_notify(params)
+    if result in (usdt_service.NOTIFY_OK, usdt_service.NOTIFY_IGNORED):
+        return PlainTextResponse("ok")
+    if result == usdt_service.NOTIFY_RETRY:
+        return PlainTextResponse(FAIL, status_code=500)
+    return PlainTextResponse(FAIL, status_code=400)

@@ -46,6 +46,9 @@ MANUAL_REASONS = {
     MANUAL_DISABLED: "开通白名单时账号已禁用",
 }
 
+# 到账时可顺带写的列
+PAID_EXTRA_FIELDS = ("crypto_tx_hash",)
+
 CREATE_OK = "ok"
 CREATE_SOLD_OUT = "sold_out"
 CREATE_LIMIT = "limit"
@@ -74,10 +77,12 @@ def _count_user_product(session, tg: int, product_id: int) -> int:
                        PayOrder.status.in_(LIMIT_COUNTED_STATUSES)).scalar() or 0)
 
 
-def create_order(tg: int, product_id: int, action: str) -> Tuple[str, Optional[PayOrder]]:
+def create_order(tg: int, product_id: int, action: str, pay_channel: Optional[str] = None,
+                 pay_type: Optional[str] = None) -> Tuple[str, Optional[PayOrder]]:
     """
     一个事务里：读商品 → 每人限购 → 预占库存 → 写 pending 订单（快照商品名称、类型、时长、价格）。
     返回 (CREATE_*, 订单)。订单号极小概率撞主键时重试。
+    pay_channel / pay_type：USDT 订单建单时就记下通道和交易类型（易支付订单不传，保持为空、下单成功后再写 pay_type）。
     """
     for _ in range(3):
         with Session() as session:
@@ -104,7 +109,7 @@ def create_order(tg: int, product_id: int, action: str) -> Tuple[str, Optional[P
                     product_kind=product.kind, action=action, days=product.days, amount=product.price,
                     server_id=product.server_id,
                     status=STATUS_PENDING, stock_reserved=1 if stock == sql_pay.STOCK_RESERVED else 0,
-                    created_at=now, fulfill_attempts=0,
+                    created_at=now, fulfill_attempts=0, pay_channel=pay_channel, pay_type=pay_type,
                 )
                 session.add(order)
                 session.commit()
@@ -199,6 +204,18 @@ def set_order_payment(out_trade_no: str, trade_no: Optional[str], pay_type: str,
                           trade_no=trade_no, pay_type=pay_type, pay_kind=pay_kind, pay_value=pay_value)
 
 
+def set_usdt_payment(out_trade_no: str, trade_id: str, address: str, crypto_amount: str) -> bool:
+    """USDT 下单成功后保存 BEpusdt 返回的 trade_id、收款地址、应付数额（仅 pending），重复点购买时原样复用、不重新下单。"""
+    return _simple_update(out_trade_no, "保存 USDT 收款信息", PayOrder.status == STATUS_PENDING,
+                          trade_no=trade_id, pay_kind="crypto", pay_value=address, crypto_address=address,
+                          crypto_amount=crypto_amount)
+
+
+def set_crypto_tx_hash(out_trade_no: str, tx_hash: str) -> bool:
+    """补记链上交易哈希（只在还没记的时候写）。"""
+    return _simple_update(out_trade_no, "记录交易哈希", PayOrder.crypto_tx_hash.is_(None), crypto_tx_hash=tx_hash[:128])
+
+
 def set_qr_message(out_trade_no: str, chat_id: int, message_id: int) -> bool:
     return _simple_update(out_trade_no, "记录二维码消息", chat_id=chat_id, qr_message_id=message_id)
 
@@ -256,10 +273,11 @@ def close_order(out_trade_no: str, to_status: str, operator_tg: Optional[int] = 
 
 def mark_paid_in_session(session, order: PayOrder, trade_no: Optional[str], pay_type: Optional[str],
                          notify_raw: Optional[str], source: str, operator_tg: Optional[int] = None,
-                         now: Optional[datetime] = None) -> Tuple[bool, Optional[str]]:
+                         now: Optional[datetime] = None, extra: Optional[dict] = None) -> Tuple[bool, Optional[str]]:
     """
     pending / cancelled / expired / failed -> paid。返回 (是否命中, manual_reason)。
     迟到的付款（非 pending）且订单没占着库存时重新预占；商品限量且售罄则记 manual_reason='stock'。
+    extra：同一条 UPDATE 里顺带写的列，只接受 PAID_EXTRA_FIELDS 里的（USDT 的交易哈希）。
     """
     from_status = order.status
     if from_status != STATUS_PENDING and from_status not in LATE_PAYABLE_STATUSES:
@@ -271,6 +289,11 @@ def mark_paid_in_session(session, order: PayOrder, trade_no: Optional[str], pay_
         values["pay_type"] = pay_type
     if operator_tg is not None:
         values["operator_tg"] = operator_tg
+    for k, v in (extra or {}).items():
+        if k not in PAID_EXTRA_FIELDS:
+            raise ValueError(f"不能在到账时写 {k!r}")
+        if v:
+            values[k] = str(v)[:128]
     manual = None
     if from_status != STATUS_PENDING and not order.stock_reserved:
         stock = sql_pay.reserve_stock(session, order.product_id)
@@ -402,10 +425,12 @@ def get_reconcile_candidates(closed_since: datetime, limit: int = 50, now: Optio
 # ---------- 管理端 ----------
 
 def list_orders(status: Optional[str] = None, day: Optional[datetime] = None, page: int = 1,
-                size: int = 10) -> Tuple[List[PayOrder], int]:
-    """按状态 / 日期（创建日）分页，最新在前。返回 (本页订单, 总数)。"""
+                size: int = 10, channel: Optional[str] = None) -> Tuple[List[PayOrder], int]:
+    """按状态 / 日期（创建日）/ 付款通道分页，最新在前。返回 (本页订单, 总数)。"""
     with Session() as session:
         query = session.query(PayOrder)
+        if channel:
+            query = query.filter(PayOrder.pay_channel == channel)
         if status:
             query = query.filter(PayOrder.status == status)
         if day is not None:
@@ -481,6 +506,20 @@ def find_orders_by_trade_no(text: str, limit: int = 20) -> List[PayOrder]:
     with Session() as session:
         return (session.query(PayOrder)
                 .filter(or_(PayOrder.trade_no == text, PayOrder.trade_no.like(like_prefix(text), escape="\\")))
+                .order_by(PayOrder.created_at.desc()).limit(limit).all())
+
+
+def find_orders_by_crypto(text: str, limit: int = 20) -> List[PayOrder]:
+    """按链上交易哈希（完全一致或前缀，至少 8 位）或收款地址（完全一致，同一地址会有很多单）查 USDT 订单。"""
+    text = (text or "").strip()
+    if len(text) < 8:
+        return []
+    with Session() as session:
+        return (session.query(PayOrder)
+                .filter(PayOrder.pay_channel.isnot(None),
+                        or_(PayOrder.crypto_tx_hash == text,
+                            PayOrder.crypto_tx_hash.like(like_prefix(text), escape="\\"),
+                            PayOrder.crypto_address == text))
                 .order_by(PayOrder.created_at.desc()).limit(limit).all())
 
 

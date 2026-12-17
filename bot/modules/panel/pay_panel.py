@@ -1,5 +1,7 @@
 """
 用户侧购买面板：「💳 购买」→ 按有没有账号列出可买商品 → 选支付方式 → 私聊二维码；取消订单；付费注册「继续开号」。
+USDT：选「💲 USDT」→ 选转账网络 → 私聊收款信息（网络、地址、精确数额、二维码、剩余时间），只对价格不低于
+pay.usdt.min_amount 的商品显示，开关 / 链 / 金额在 service 下单时再校验一次。
 
 callback_data 一律用 pay: 前缀并在本模块里锚定（^...$），避免被现有未锚定的 regex（create / members 等）吞掉；
 订单号 30 位，最长的 pay:go:<订单号> 为 37 字节，低于 Telegram 的 64 字节上限。
@@ -15,7 +17,8 @@ from bot.func_helper.msg_utils import callAnswer, editMessage
 from bot.payments import qr_messages, service, xserver_goods
 from bot.payments.base import PaymentConfigError, PaymentError, PaymentGatewayRejected, log_safe
 from bot.payments.fulfill import awaiting_register_order
-from bot.payments.qr_messages import PAY_TYPE_NAMES
+from bot.payments.qr_messages import PAY_TYPE_NAMES, pay_way_text
+from bot.schemas.usdt_chains import TRADE_TYPES, info as chain_info, label as chain_label
 from bot.payments.textfit import fit, short
 from bot.sql_helper import sql_pay, sql_pay_order
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
@@ -149,7 +152,8 @@ async def pay_product(_, call):
     product = sql_pay.get_product(product_id)
     pay = service.pay_config()
     types = [t for t in pay.pay_types if t in PAY_TYPE_NAMES]
-    if not types:
+    usdt_ok = service.usdt_offered(product.price, pay)
+    if not types and not usdt_ok:
         return await callAnswer(call, '暂时没有可用的支付方式。', True)
     await callAnswer(call, product.name)
     xs_line = ""
@@ -161,7 +165,11 @@ async def pay_product(_, call):
             xs_line += f"\n{xserver_goods.REOPEN_WARNING}\n"
     text = (f"🧾 **确认商品**\n\n{_product_line(product)}\n· 类型 | {KIND_NAMES.get(product.kind, product.kind)}\n"
             f"{xs_line}{WHITELIST_HINT + chr(10) if product.kind == KIND_WHITELIST else ''}\n请选择支付方式（订单 {pay.order_expire_minutes} 分钟内有效）：")
-    rows = [[(f'{PAY_TYPE_NAMES[t]}', f'pay:t:{product_id}:{t}') for t in types], [('🔙 返回', 'pay:buy')]]
+    rows = [[(f'{PAY_TYPE_NAMES[t]}', f'pay:t:{product_id}:{t}') for t in types]] if types else []
+    if usdt_ok:
+        text += f"\n💲 USDT 付款按下单时汇率换算，{pay.usdt.expire_minutes} 分钟内有效。"
+        rows.append([('💲 USDT', f'pay:u:{product_id}')])
+    rows.append([('🔙 返回', 'pay:buy')])
     await editMessage(call, fit(text), ikb(rows))
 
 
@@ -182,10 +190,57 @@ async def pay_create(_, call):
     if user is None:
         return
     _, _, product_id, pay_type = call.data.split(':')
+    await _create_and_send(call, user, int(product_id), pay_type)
+
+
+USDT_TT_RE = r'(usdt|usdc)\.[a-z0-9]{2,12}'
+
+
+def _usdt_choices(pay):
+    return [t for t in pay.usdt.enabled_trade_types() if t in TRADE_TYPES]
+
+
+@bot.on_callback_query(filters.regex(r'^pay:u:\d+$') & user_in_group_on_filter)
+async def pay_usdt_network(_, call):
+    """选了 USDT：选转账网络。"""
+    user = await _precheck(call)
+    if user is None:
+        return
+    product_id = int(call.data.split(':')[2])
+    try:
+        await asyncio.to_thread(service.check_buyer, call.from_user.id, product_id)
+    except service.OrderRefused as e:
+        return await callAnswer(call, str(e), True)
+    product = sql_pay.get_product(product_id)
+    pay = service.pay_config()
+    choices = _usdt_choices(pay)
+    if not service.usdt_offered(product.price, pay) or not choices:
+        return await callAnswer(call, 'USDT 付款暂不可用，请选择其他支付方式。', True)
+    await callAnswer(call, '💲 USDT')
+    text = (f"💲 **USDT 付款 · 选择转账网络**\n\n{_product_line(product)}\n\n"
+            f"按下单时的汇率把 {product.price} 元换算成 USDT（{pay.usdt.markup_text()}），"
+            f"下一步会给出收款地址和精确到小数的应付数额，{pay.usdt.expire_minutes} 分钟内有效。\n\n"
+            f"⚠️ 请选择你**实际要用来转账的网络**：只能用所选网络转账，转错网络无法到账。")
+    buttons = [(f"{chain_label(t)}（{chain_info(t).network}）", f'pay:uc:{product_id}:{t}') for t in choices]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([('🔙 返回', f'pay:p:{product_id}')])
+    await editMessage(call, fit(text), ikb(rows))
+
+
+@bot.on_callback_query(filters.regex(r'^pay:uc:\d+:' + USDT_TT_RE + r'$') & user_in_group_on_filter)
+async def pay_usdt_create(_, call):
+    user = await _precheck(call)
+    if user is None:
+        return
+    _, _, product_id, trade_type = call.data.split(':')
+    await _create_and_send(call, user, int(product_id), trade_type)
+
+
+async def _create_and_send(call, user, product_id: int, pay_type: str):
     tg = call.from_user.id
     await callAnswer(call, '⏳ 正在下单…')
     try:
-        started = await service.start_order(tg, int(product_id), pay_type)
+        started = await service.start_order(tg, product_id, pay_type)
     except service.OrderRefused as e:
         return await editMessage(call, f"⚠️ {e}", ikb([[('🔙 返回', 'pay:buy')]]))
     except PaymentConfigError as e:  # 异常文本不含密钥
@@ -199,14 +254,17 @@ async def pay_create(_, call):
 
     order = started.order
     _remember_buyer(order.out_trade_no, call.from_user)
+    usdt = order.pay_channel == sql_pay.CHANNEL_USDT
+    what = '收款信息' if usdt else '二维码'
     try:
         await qr_messages.send_or_replace_qr(tg, order, started.result, started.expire_at, started.reused)
     except Exception as e:  # noqa: BLE001
-        LOGGER.error(f"发送二维码失败 out_trade_no={log_safe(order.out_trade_no)}: {type(e).__name__}")
-        return await editMessage(call, f'⚠️ 二维码发送失败，请稍后再点购买重试。\n订单号：`{order.out_trade_no}`',
+        LOGGER.error(f"发送{what}失败 out_trade_no={log_safe(order.out_trade_no)}: {type(e).__name__}")
+        return await editMessage(call, f'⚠️ {what}发送失败，请稍后再点购买重试。\n订单号：`{order.out_trade_no}`',
                                  ikb([[('🔙 返回', 'pay:buy')]]))
-    note = "你已有一笔待支付订单，已重新发送它的二维码（旧的已失效）。" if started.reused else "二维码已发送。"
-    await editMessage(call, f"💳 {note}\n商品：{order.product_name}\n金额：{order.amount} 元\n"
+    note = f"你已有一笔待支付订单，已重新发送它的{what}（旧的已失效）。" if started.reused else f"{what}已发送。"
+    extra = f"应付：`{order.crypto_amount}` {pay_way_text(order)}\n" if usdt else ""
+    await editMessage(call, f"💳 {note}\n商品：{order.product_name}\n金额：{order.amount} 元\n{extra}"
                             f"订单号：`{order.out_trade_no}`\n\n付款后会自动通知你。",
                       ikb([[_back_button(bool(user.embyid))]]))
 

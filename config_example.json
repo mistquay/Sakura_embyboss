@@ -141,7 +141,18 @@
     "notify_domain": "bot.example.com",
     "order_expire_minutes": 15,
     "pay_types": ["alipay", "wxpay"],
-    "clientip": "127.0.0.1"
+    "clientip": "127.0.0.1",
+    "usdt": {
+      "status": false,
+      "api_url": "http://bepusdt:8080",
+      "api_token": "",
+      "notify_url": "http://embyboss:8838/pay/usdt/notify",
+      "chain_choices": ["usdt.trc20", "usdt.bep20", "usdt.polygon", "usdt.solana"],
+      "trade_types": ["usdt.trc20", "usdt.bep20", "usdt.polygon", "usdt.solana"],
+      "markup_percent": 2,
+      "min_amount": 50,
+      "expire_minutes": 30
+    }
   },
   "xservers": [
     {

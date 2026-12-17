@@ -20,6 +20,7 @@ emby_api_route = APIRouter(prefix="/emby", tags=["对接Emby的接口"])
 user_api_route = APIRouter(prefix="/user", tags=["对接用户信息的接口"])
 auth_api_route = APIRouter(prefix="/auth", tags=["用户认证接口"])
 # 易支付回调：网关不知道 bot token，不挂 verify_token，靠验签（V2 平台公钥 RSA / V1 商户密钥 MD5）；反代只放行 /pay/notify
+# USDT 回调 /pay/usdt/notify：只给同一 docker 网络里的 BEpusdt 用，靠 BEpusdt 对接令牌 MD5 验签 + 向 BEpusdt 查单二次确认
 pay_api_route = APIRouter(prefix="/pay", tags=["支付回调"])
 
 async def verify_token(request: Request):

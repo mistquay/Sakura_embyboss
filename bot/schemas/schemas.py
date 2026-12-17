@@ -1,7 +1,10 @@
 import json
 import os
+from decimal import Decimal, InvalidOperation
 from pydantic import BaseModel, Field, SecretStr, field_serializer, field_validator, model_validator
 from typing import Dict, List, Optional, Union
+
+from .usdt_chains import DEFAULT_TRADE_TYPES, TRADE_TYPES
 
 # 嵌套式的数据设计，规范数据 config.json
 
@@ -153,6 +156,125 @@ PAY_VERSIONS = ("v1", "v2")
 _PAY_SECRET_FIELDS = ("key", "merchant_private_key", "platform_public_key")
 
 
+def _decimal_out(v: Decimal):
+    """写回 config.json 时金额 / 百分比写成数字（整数不带小数点），不写成字符串。"""
+    return int(v) if v == v.to_integral_value() else float(v)
+
+
+class PayUsdt(BaseModel):
+    """
+    USDT 收款（自建 BEpusdt，https://github.com/v03413/BEpusdt）。作为 pay 下的一个付款方式，受 pay.status 总开关管。
+    Bot 只走内网：下单 / 查单请求 api_url，BEpusdt 回调 notify_url，两者都不经公网，BEpusdt 也不对公网开放。
+    api_token（BEpusdt 后台「API 设置 → 对接令牌」）只写在 config.json，日志 / repr 里显示 **********。
+    """
+    status: bool = False  # USDT 开关，默认关闭
+    api_url: str = "http://bepusdt:8080"  # BEpusdt 内网地址（同一 docker 网络里的服务名）
+    api_token: Optional[SecretStr] = None  # BEpusdt 对接令牌（签名用）
+    notify_url: str = "http://embyboss:8838/pay/usdt/notify"  # BEpusdt 回调 Bot 的内网地址
+    chain_choices: List[str] = Field(default_factory=lambda: list(DEFAULT_TRADE_TYPES))  # 面板里可开关的链（BEpusdt 里要有对应收款地址）
+    trade_types: List[str] = Field(default_factory=lambda: list(DEFAULT_TRADE_TYPES))  # 当前启用的链
+    markup_percent: Decimal = Decimal("2.0")  # 按市价多付的百分比（负数 = 少付），换算成 BEpusdt 的 rate 参数
+    min_amount: Decimal = Decimal("50.00")  # 商品价格不低于这个金额（元）才显示 USDT
+    expire_minutes: int = 30  # USDT 订单有效分钟（BEpusdt 只接受 3~60 分钟）
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _empty_token(cls, v):
+        if isinstance(v, SecretStr):
+            v = v.get_secret_value()
+        if isinstance(v, str):
+            return v.strip() or None
+        return v
+
+    @field_validator("api_url", "notify_url", mode="before")
+    @classmethod
+    def _strip_url(cls, v):
+        return str(v or "").strip()
+
+    @field_validator("chain_choices", "trade_types")
+    @classmethod
+    def _check_trade_types(cls, v: List[str]):
+        result = []
+        for item in v or []:
+            if item not in TRADE_TYPES:
+                raise ValueError(f"不支持的 USDT 交易类型: {item!r}（可选: {', '.join(TRADE_TYPES)}）")
+            if item not in result:
+                result.append(item)
+        return result
+
+    @field_validator("markup_percent", "min_amount", mode="before")
+    @classmethod
+    def _to_decimal(cls, v):
+        if isinstance(v, float):
+            v = repr(v)
+        try:
+            d = Decimal(str(v).strip())
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"不是合法的数字: {v!r}") from None
+        if not d.is_finite():
+            raise ValueError(f"不是合法的数字: {v!r}")
+        return d
+
+    @field_validator("markup_percent")
+    @classmethod
+    def _check_markup(cls, v: Decimal):
+        if v < Decimal("-20") or v > Decimal("50"):
+            raise ValueError("markup_percent 必须在 -20~50 之间")
+        return v.quantize(Decimal("0.1"))
+
+    @field_validator("min_amount")
+    @classmethod
+    def _check_min(cls, v: Decimal):
+        if v < 0 or v > Decimal("99999"):
+            raise ValueError("min_amount 必须在 0~99999 之间")
+        return v.quantize(Decimal("0.01"))
+
+    @field_validator("expire_minutes")
+    @classmethod
+    def _check_usdt_expire(cls, v: int):
+        if v < 3 or v > 60:
+            raise ValueError("pay.usdt.expire_minutes 必须在 3~60 之间（BEpusdt 只接受 180~3600 秒）")
+        return v
+
+    @field_serializer("api_token", when_used="json")
+    def _dump_token(self, v: Optional[SecretStr]):
+        return v.get_secret_value() if v is not None else None
+
+    @field_serializer("markup_percent", "min_amount")
+    def _dump_decimal(self, v: Decimal):
+        return _decimal_out(v)
+
+    def api_token_value(self) -> Optional[str]:
+        return self.api_token.get_secret_value() if self.api_token is not None else None
+
+    def enabled_trade_types(self) -> List[str]:
+        """启用且在可选列表里的链，按 chain_choices 的顺序。"""
+        return [t for t in self.chain_choices if t in self.trade_types]
+
+    def configured(self) -> bool:
+        """BEpusdt 地址、令牌、回调地址是否都已配置（对账、查单只看这个，不看开关）。"""
+        return bool(self.api_url and self.api_token_value() and self.notify_url)
+
+    def ready(self) -> bool:
+        """配置齐全且至少启用了一条链。"""
+        return self.configured() and bool(self.enabled_trade_types())
+
+    def rate_param(self) -> str:
+        """
+        BEpusdt 的 rate 是「1 USDT = 多少法币」，应付 USDT = 法币金额 ÷ rate，所以多付 p% 要把汇率乘 1/(1+p%)。
+        用 BEpusdt 的「~系数」写法（在最新汇率上乘系数，最终汇率保留 4 位小数）：多付 2% → ~0.9804，按市价 → ~1。
+        """
+        factor = (Decimal(1) / (Decimal(1) + self.markup_percent / Decimal(100))).quantize(Decimal("0.0001"))
+        text = format(factor.normalize(), "f")
+        return f"~{text}"
+
+    def markup_text(self) -> str:
+        p = self.markup_percent
+        if p == 0:
+            return "按市价"
+        return f"按市价{'多' if p > 0 else '少'}付 {format(abs(p).normalize(), 'f')}%"
+
+
 class Pay(BaseModel):
     """
     付费商品（易支付）配置。商品本身存数据库，这里只放收款通道和运营开关。
@@ -172,6 +294,7 @@ class Pay(BaseModel):
     order_expire_minutes: int = 15  # 订单有效分钟
     pay_types: List[str] = Field(default_factory=lambda: list(PAY_TYPE_CHOICES))  # 可用支付方式
     clientip: str = "127.0.0.1"  # 下单时上报给网关的用户 IP（Telegram 拿不到真实 IP）
+    usdt: PayUsdt = Field(default_factory=PayUsdt)  # USDT 收款（BEpusdt），见 PayUsdt
 
     @model_validator(mode="before")
     @classmethod

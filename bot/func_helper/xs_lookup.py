@@ -483,6 +483,11 @@ async def search(text: str, now: Optional[datetime] = None, live: bool = True) -
         for o in sql_pay_order.find_orders_by_trade_no(text):
             res.add(o.tg, f"平台单号 {o.trade_no}")
 
+    if re.fullmatch(r"[A-Za-z0-9]{8,128}", text) and not text.isdigit():
+        for o in sql_pay_order.find_orders_by_crypto(text):
+            what = "交易哈希" if o.crypto_tx_hash and o.crypto_tx_hash.startswith(text) else "收款地址"
+            res.add(o.tg, f"USDT {what}（订单 …{o.out_trade_no[-8:]}）")
+
     if text.lstrip("-").isdigit() and len(text) <= 13:
         tg = int(text)
         if _exists_tg(tg):
@@ -518,6 +523,9 @@ def who(tg: int, profile=None, fallback_username: Optional[str] = None, fallback
 def _pay_type(t) -> str:
     try:
         from bot.payments.qr_messages import PAY_TYPE_NAMES
+        from bot.schemas.usdt_chains import is_trade_type, label
+        if is_trade_type(t):
+            return label(t)
         return PAY_TYPE_NAMES.get(t or "", t or "-")
     except Exception:  # noqa: BLE001
         return t or "-"
@@ -535,6 +543,9 @@ def order_block(o, index: Optional[int] = None) -> str:
              f"   平台单号 `{o.trade_no or '-'}`"]
     if o.goods_no:
         lines.append(f"   平台商品编号 `{o.goods_no}`")
+    if getattr(o, "pay_channel", None):
+        lines.append(f"   {_pay_type(o.pay_type)} {o.crypto_amount or '-'} → `{o.crypto_address or '-'}`")
+        lines.append(f"   交易哈希 `{o.crypto_tx_hash or '-'}`")
     if o.notice_code:
         lines.append(f"   群提示码 {clean(o.notice_code, 60)}")
     if o.tg_username or o.tg_name:

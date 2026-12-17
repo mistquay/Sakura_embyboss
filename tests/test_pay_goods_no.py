@@ -291,14 +291,14 @@ def test_xs_lookup_finds_user_by_goods_no(db, pay, gateway, monkeypatch):
 
 # ---------- 迁移 ----------
 
-def test_migration_08_follows_07_and_is_only_head():
+def test_migration_08_follows_07_and_has_single_child():
     versions = ROOT / "bot/sql_helper/alembic/versions"
     text = (versions / "20261215_08_add_pay_goods_no.py").read_text(encoding="utf-8")
     assert 'down_revision = "20261213_07"' in text and 'revision = "20261215_08"' in text
     assert "ADD COLUMN `goods_no` VARCHAR(32) NULL" in text and "CREATE UNIQUE INDEX" in text
-    downs = set()
+    children = []
     for f in versions.glob("*.py"):
         m = re.search(r'^down_revision = "([^"]+)"', f.read_text(encoding="utf-8"), re.M)
-        if m:
-            downs.add(m.group(1))
-    assert "20261215_08" not in downs  # 08 是唯一的 head
+        if m and m.group(1) == "20261215_08":
+            children.append(f.name)
+    assert children == ["20261217_09_add_pay_usdt.py"]  # 之后只接了 USDT 的 09，没有分叉

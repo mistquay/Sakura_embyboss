@@ -28,9 +28,11 @@ from bot.payments import gateways
 from bot.payments.epay_gateway import PAY_TYPES
 from bot.sql_helper import Session
 from bot.sql_helper import sql_pay, sql_pay_order
+from bot.schemas.usdt_chains import is_trade_type
 from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, ACTION_WHITELIST, KIND_ANY, KIND_REGISTER,
                                     KIND_RENEW, KIND_WHITELIST, LATE_PAYABLE_STATUSES, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED,
-                                    STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING, STATUS_REJECTED, PayOrder)
+                                    STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING, STATUS_REJECTED, PayOrder,
+                                    CHANNEL_USDT)
 
 SOURCE_NOTIFY = "notify"
 SOURCE_RECONCILE = "reconcile"
@@ -44,6 +46,7 @@ RESULT_AMOUNT_MISMATCH = "amount_mismatch"
 RESULT_PID_MISMATCH = "pid_mismatch"
 RESULT_NOT_PAID = "not_paid"        # 查单显示未支付
 RESULT_ERROR = "error"              # 数据库等内部错误，可重试
+RESULT_CONFIRMING = "confirming"    # USDT：链上已匹配到转账、等区块确认（不关单，等它变成已支付）
 OK_RESULTS = (RESULT_PAID, RESULT_DUPLICATE)
 
 # 开通钩子的返回值
@@ -60,7 +63,7 @@ MAX_ORDERS_PER_HOUR = 5
 MAX_REJECTED_PER_HOUR = 10
 NOTIFY_TIMEOUT_SECONDS = 15
 
-_RAW_EXCLUDED = ("sign", "sign_type", "key")
+_RAW_EXCLUDED = ("sign", "sign_type", "key", "signature")
 
 DISABLED_TEXT = ("🚫 你的账号当前是禁用状态，不能购买。\n"
                  "可以在「兑换商店」用兑换解封恢复账号，或联系管理员。")
@@ -224,6 +227,16 @@ def buy_visible(user) -> bool:
     return bool(pay.status and user is not None and getattr(user, "lv", None) != "c")
 
 
+def usdt_offered(price, pay=None) -> bool:
+    """这个价格的商品能不能用 USDT 付：USDT 开关打开、BEpusdt 配置齐全、至少启用一条链、价格不低于最低金额。"""
+    pay = pay or pay_config()
+    u = pay.usdt
+    try:
+        return bool(pay.status and u.status and u.ready() and price is not None and Decimal(price) >= u.min_amount)
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
 def _get_user(tg: int):
     from bot.sql_helper.sql_emby import sql_get_emby_by_tg
     return sql_get_emby_by_tg(tg)
@@ -295,12 +308,47 @@ def check_buyer(tg: int, product_id: int) -> Tuple[Any, Any, str]:
     return user, product, action
 
 
-def _reuse_or_limit(tg: int, pay, now: datetime) -> Optional[StartedOrder]:
-    expire = timedelta(minutes=pay.order_expire_minutes)
-    active = sql_pay_order.get_active_pending_orders(tg, now - expire)
+def order_expire_delta(order, pay=None) -> timedelta:
+    """订单有效时长：USDT 订单用 pay.usdt.expire_minutes，其余（易支付）用 pay.order_expire_minutes。"""
+    pay = pay or pay_config()
+    if order is not None and getattr(order, "pay_channel", None) == CHANNEL_USDT:
+        return timedelta(minutes=pay.usdt.expire_minutes)
+    return timedelta(minutes=pay.order_expire_minutes)
+
+
+def max_expire_delta(pay=None) -> timedelta:
+    pay = pay or pay_config()
+    return max(timedelta(minutes=pay.order_expire_minutes), timedelta(minutes=pay.usdt.expire_minutes))
+
+
+def order_expire_at(order, pay=None) -> datetime:
+    return order.created_at + order_expire_delta(order, pay)
+
+
+def _pay_way_name(order) -> str:
+    if getattr(order, "pay_channel", None) == CHANNEL_USDT:
+        from bot.schemas.usdt_chains import label
+        return f"USDT（{label(order.pay_type)}）" if order.pay_type else "USDT"
+    from bot.payments.qr_messages import PAY_TYPE_NAMES
+    return PAY_TYPE_NAMES.get(order.pay_type or "", order.pay_type or "易支付")
+
+
+def _reuse_or_limit(tg: int, pay, now: datetime, want_pay_type: Optional[str] = None) -> Optional[StartedOrder]:
+    """
+    want_pay_type：本次要用的支付方式。已有待支付订单时，只要其中一方是 USDT 且支付方式不同（易支付 ↔ USDT、
+    USDT 换链），就让用户先取消，不复用：BEP20 和 Polygon 用同一个 0x 地址，复用会让用户转到错误的链上。
+    易支付之间（支付宝 ↔ 微信）照旧复用。
+    """
+    active = sql_pay_order.get_active_pending_orders(tg, now - max_expire_delta(pay))
+    active = [o for o in active if o.created_at > now - order_expire_delta(o, pay)]
     if len(active) >= MAX_PENDING_PER_USER:
         latest = active[0]
-        expire_at = latest.created_at + expire
+        expire_at = latest.created_at + order_expire_delta(latest, pay)
+        if want_pay_type is not None and latest.pay_type and latest.pay_type != want_pay_type and \
+                (latest.pay_channel == CHANNEL_USDT or is_trade_type(want_pay_type)):
+            minutes = max(1, int((expire_at - now).total_seconds() // 60) + 1)
+            raise OrderRefused(f"你有一笔待支付的 {_pay_way_name(latest)} 订单（约 {minutes} 分钟内有效）。"
+                               f"要换支付方式，请先在那条付款消息里点「❌ 取消订单」再重新下单。")
         if latest.pay_kind and latest.pay_value:
             result = CreateResult(trade_no=latest.trade_no or "", kind=latest.pay_kind, value=latest.pay_value)
             return StartedOrder(order=latest, result=result, expire_at=expire_at, reused=True)
@@ -325,6 +373,9 @@ async def start_order(tg: int, product_id: int, pay_type: str,
     → 调网关 → 保存支付链接。网关失败时订单置为 failed（网关明确拒单则为 rejected）并退库存，再抛原异常。
     """
     pay = pay_config()
+    if is_trade_type(pay_type):
+        from bot.payments import usdt_service
+        return await usdt_service.start_usdt_order(tg, product_id, pay_type, gateway=gateway)
     if pay_type not in PAY_TYPES or pay_type not in pay.pay_types:
         raise OrderRefused("这个支付方式暂不可用。")
     _, product, action = await asyncio.to_thread(check_buyer, tg, product_id)
@@ -335,7 +386,7 @@ async def start_order(tg: int, product_id: int, pay_type: str,
 
     async with _order_lock(tg):
         now = datetime.now()
-        reused = await asyncio.to_thread(_reuse_or_limit, tg, pay, now)
+        reused = await asyncio.to_thread(_reuse_or_limit, tg, pay, now, pay_type)
         if reused is not None:
             LOGGER.info(f"用户已有待支付订单，复用 out_trade_no={log_safe(reused.order.out_trade_no)} tg={tg}")
             return reused
@@ -373,7 +424,7 @@ async def start_order(tg: int, product_id: int, pay_type: str,
 # ---------- 到账 ----------
 
 def _mark_paid_tx(out_trade_no: str, trade_no: Optional[str], money: Optional[Decimal], pay_type: Optional[str],
-                  notify_raw: Optional[str], source: str, operator_tg: Optional[int]
+                  notify_raw: Optional[str], source: str, operator_tg: Optional[int], extra: Optional[dict] = None
                   ) -> Tuple[str, Optional[PayOrder], Optional[str]]:
     with Session() as session:
         try:
@@ -394,7 +445,7 @@ def _mark_paid_tx(out_trade_no: str, trade_no: Optional[str], money: Optional[De
                                f"saved={log_safe(order.trade_no)} got={log_safe(trade_no)}")
             late = order.status in LATE_PAYABLE_STATUSES
             ok, manual = sql_pay_order.mark_paid_in_session(session, order, trade_no, pay_type, notify_raw,
-                                                            source, operator_tg)
+                                                            source, operator_tg, extra=extra)
             if not ok:
                 session.rollback()
                 LOGGER.error(f"订单状态迁移失败 out_trade_no={log_safe(out_trade_no)} status={order.status}")
@@ -416,6 +467,10 @@ def _mark_paid_tx(out_trade_no: str, trade_no: Optional[str], money: Optional[De
 def paid_notice_text(order: PayOrder, manual: Optional[str]) -> str:
     text = (f"💰 已收到付款\n订单号：`{order.out_trade_no}`\n商品：{order.product_name}\n"
             f"金额：{order.amount} 元\n")
+    if order.pay_channel == CHANNEL_USDT and order.crypto_amount:
+        from bot.schemas.usdt_chains import info
+        i = info(order.pay_type)
+        text += f"实收：{order.crypto_amount} {i.coin if i else 'USDT'}（{i.short if i else order.pay_type}）\n"
     if manual:
         reason = sql_pay_order.MANUAL_REASONS.get(manual, manual)
         return text + f"\n⚠️ 这笔订单需要管理员人工处理（{reason}），请联系管理员并提供订单号。"
@@ -436,8 +491,12 @@ async def run_fulfiller(order: PayOrder, source: str) -> Any:
 
 
 async def handle_paid(out_trade_no: str, trade_no: Optional[str], money: Any, pay_type: Optional[str],
-                      notify_raw: Any, source: str, operator_tg: Optional[int] = None) -> str:
-    """到账处理（回调、对账、手动补单共用）。返回 RESULT_*。手动补单传 money=None 表示按订单金额。"""
+                      notify_raw: Any, source: str, operator_tg: Optional[int] = None,
+                      extra: Optional[dict] = None) -> str:
+    """
+    到账处理（回调、对账、手动补单共用）。返回 RESULT_*。手动补单传 money=None 表示按订单金额。
+    extra：迁移为 paid 的同一条 UPDATE 里顺带写的列（USDT 的交易哈希），见 sql_pay_order.PAID_EXTRA_FIELDS。
+    """
     if source not in SOURCES:
         raise ValueError(f"未知来源: {source!r}")
     if not out_trade_no:
@@ -450,7 +509,7 @@ async def handle_paid(out_trade_no: str, trade_no: Optional[str], money: Any, pa
             return RESULT_AMOUNT_MISMATCH
     raw = sanitize_raw(notify_raw) if isinstance(notify_raw, Mapping) else notify_raw
     result, order, manual = await asyncio.to_thread(_mark_paid_tx, out_trade_no, trade_no, amount, pay_type, raw,
-                                                    source, operator_tg)
+                                                    source, operator_tg, extra)
     LOGGER.info(f"到账处理 out_trade_no={log_safe(out_trade_no)} source={source} result={result}")
     if result == RESULT_PAID and order is not None:
         await retire_qr(order, "paid")
@@ -470,6 +529,10 @@ async def confirm_by_query(out_trade_no: str, gateway: Optional[PaymentGateway] 
     order = await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
     if order is None:
         return RESULT_NOT_FOUND
+    if order.pay_channel == CHANNEL_USDT:
+        # USDT 订单向 BEpusdt 查（传进来的 gateway 是易支付的，不用）
+        from bot.payments import usdt_service
+        return await usdt_service.confirm_usdt(order)
     gateway = gateway or gateways.from_config(pay)
     q = await gateway.query_order(out_trade_no)
     if not q.paid:
@@ -494,6 +557,7 @@ CANCEL_PAID = "paid"
 CANCEL_NOT_FOUND = "not_found"
 CANCEL_NOT_PENDING = "not_pending"
 CANCEL_UNKNOWN = "unknown"  # 网关说已付但金额或商户号不符：不关单，留给「需人工处理」
+CANCEL_CONFIRMING = "confirming"  # USDT：链上已检测到转账、等区块确认，不能取消
 
 
 async def close_pending(out_trade_no: str, to_status: str, operator_tg: Optional[int] = None,
@@ -519,6 +583,8 @@ async def close_pending(out_trade_no: str, to_status: str, operator_tg: Optional
         LOGGER.info(f"关单前查单失败，照常关单 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
     if result in OK_RESULTS:
         return CANCEL_PAID, await asyncio.to_thread(sql_pay_order.get_order, out_trade_no)
+    if result == RESULT_CONFIRMING:
+        return CANCEL_CONFIRMING, order
     if result in (RESULT_AMOUNT_MISMATCH, RESULT_PID_MISMATCH):
         LOGGER.warning(f"关单前查单显示已付但金额/商户号不符，不关单 out_trade_no={log_safe(out_trade_no)}")
         return CANCEL_UNKNOWN, order
@@ -552,6 +618,7 @@ def cancel_result_text(result: str, order: Optional[PayOrder]) -> str:
         CANCEL_NOT_FOUND: "⚠️ 没有找到这笔订单。",
         CANCEL_NOT_PENDING: f"ℹ️ 这笔订单已不是待支付状态，无需取消。\n订单号：`{no}`",
         CANCEL_UNKNOWN: f"⚠️ 暂时无法确认这笔订单的支付状态，没有取消。请联系管理员并提供订单号。\n订单号：`{no}`",
+        CANCEL_CONFIRMING: f"⏳ 链上已检测到你的转账，正在等区块确认，不能取消，确认后会自动开通。\n订单号：`{no}`",
     }.get(result, "⚠️ 取消失败，请稍后再试。")
 
 
