@@ -20,7 +20,9 @@ import time
 from datetime import datetime, timedelta
 from asyncio import sleep
 from pyrogram import filters
-from pyrogram.errors import FloodWait
+from pyrogram.enums import ChatMemberStatus
+from pyrogram.errors import FloodWait, UserNotParticipant
+from bot.func_helper.concurrency import get_user_lock
 from bot import bot, prefixes, bot_photo, LOGGER, owners, group
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
@@ -45,36 +47,51 @@ async def sync_emby_group(_, msg):
         sign_name = f'{msg.sender_chat.title}' if msg.sender_chat else f'{msg.from_user.first_name}'
         LOGGER.info(f"{sign_name} 执行了群组成员同步任务")
         # 减少api调用
-        members = [member.user.id async for member in bot.get_chat_members(group[0])]
+        members = {member.user.id async for member in bot.get_chat_members(group[0])}
         r = get_all_emby(Emby.lv == 'b')
         if not r:
             return await send.edit("⚡群组同步任务\n\n结束！搞毛，没有人。")
-        a = b = 0
+        a = b = skipped = 0
         text = ''
         start = time.perf_counter()
         for i in r:
             b += 1
-            if i.tg not in members:
-                if await emby.emby_del(emby_id=i.embyid):
-                    sql_update_emby(Emby.embyid == i.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None,
-                                    ex=None)
+            if i.tg in members or not i.embyid:
+                continue
+            # Telegram 成员枚举可能不完整，缺席的账号需单独确认。
+            try:
+                member = await bot.get_chat_member(group[0], i.tg)
+                if member.status not in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+                    continue
+            except UserNotParticipant:
+                pass
+            except Exception as exc:
+                LOGGER.warning(f"群成员状态未能确认 tg={i.tg}: {type(exc).__name__}")
+                skipped += 1
+                if isinstance(exc, FloodWait):
+                    break
+                continue
+            async with get_user_lock(i.tg):
+                current = sql_get_emby_by_tg(i.tg)
+                if not current or current.lv != 'b' or current.embyid != i.embyid:
+                    skipped += 1
+                    continue
+                deleted = await emby.emby_del(emby_id=i.embyid) and sql_delete_emby(tg=i.tg)
+                if deleted:
                     tem_deluser()
                     a += 1
-                    reply_text = f'{b}. #id{i.tg} - [{i.name}](tg://user?id={i.tg}) 删除\n'
-                    LOGGER.info(reply_text)
-                    sql_delete_emby(tg=i.tg)
-                else:
-                    reply_text = f'{b}. #id{i.tg} - [{i.name}](tg://user?id={i.tg}) 删除错误\n'
-                    LOGGER.error(reply_text)
-                text += reply_text
+            result = "删除" if deleted else "删除错误"
+            reply_text = f'{b}. #id{i.tg} - [{i.name}](tg://user?id={i.tg}) {result}\n'
+            LOGGER.info(f"群组同步 tg={i.tg} {result}")
+            text += reply_text
+            try:
                 try:
                     await bot.send_message(i.tg, reply_text)
                 except FloodWait as f:
-                    LOGGER.warning(str(f))
                     await sleep(f.value * 1.2)
                     await bot.send_message(i.tg, reply_text)
-                except Exception as e:
-                    LOGGER.error(e)
+            except Exception as exc:
+                LOGGER.warning(f"群组同步通知失败 tg={i.tg}: {type(exc).__name__}")
 
         # 防止触发 MESSAGE_TOO_LONG 异常，text可以是4096，caption为1024，取小会使界面好看些
         n = 1000
@@ -83,7 +100,9 @@ async def sync_emby_group(_, msg):
             await sendMessage(msg, c + f'\n🔈 当前时间：{datetime.now().strftime("%Y-%m-%d")}')
         end = time.perf_counter()
         times = end - start
-        if a != 0:
+        if skipped:
+            await sendMessage(msg, text=f"⚠️ 群组同步未能核实全部账户，已删除 {a} 个，未核实的账户已保留。")
+        elif a != 0:
             await sendMessage(msg,
                             text=f"**⚡群组成员同步任务 结束！**\n  共检索出 {b} 个账户，处刑 {a} 个账户，耗时：{times:.3f}s")
         else:
@@ -98,13 +117,9 @@ async def sync_emby_unbound(_, msg):
                            send=True)
     sign_name = f'{msg.sender_chat.title}' if msg.sender_chat else f'{msg.from_user.first_name}'
     LOGGER.info(f"{sign_name} 执行了扫描未绑定Bot任务")
-    confirm_delete = False
-    try:
-        confirm_delete = msg.command[1]
-    except:
-        pass
+    confirm_delete = len(msg.command) > 1 and msg.command[1] == 'true'
 
-    a = b = 0
+    a = b = deleted = 0
     text = ''
     start = time.perf_counter()
     success, alluser = await emby.users()
@@ -116,7 +131,8 @@ async def sync_emby_unbound(_, msg):
             b += 1
             try:
                 # 消灭不是管理员的账号
-                if v['Policy'] and not bool(v['Policy']['IsAdministrator']):
+                if (isinstance(v.get('Id'), str) and v['Id'].strip() and
+                        (v.get('Policy') or {}).get('IsAdministrator') is False):
                     embyid = v['Id']
                     # 查询无异常，并且无sql记录
                     try:
@@ -128,8 +144,11 @@ async def sync_emby_unbound(_, msg):
                         return await sendMessage(msg, f"⚠️ 数据库查询失败，已中止扫描，此前发现 {a} 个未绑定账号。")
                     a += 1
                     if confirm_delete:
-                        await emby.emby_del(emby_id=embyid)
-                        text += f"🎯 #{v['Name']} 未绑定bot，删除\n"
+                        if await emby.emby_del(emby_id=embyid):
+                            deleted += 1
+                            text += f"🎯 #{v['Name']} 未绑定bot，删除\n"
+                        else:
+                            text += f"🎯 #{v['Name']} 未绑定bot，删除失败\n"
                     else:
                         text += f"🎯 #{v['Name']} 未绑定bot\n"
             except Exception as e:
@@ -143,7 +162,7 @@ async def sync_emby_unbound(_, msg):
     times = end - start
     if a != 0:
         if confirm_delete:
-            await sendMessage(msg, text=f"⚡扫描未绑定Bot任务 done\n  共检索出 {b} 个账户， {a}个未绑定，耗时：{times:.3f}s，已删除")
+            await sendMessage(msg, text=f"⚡扫描未绑定Bot任务 done\n  共检索出 {b} 个账户， {a}个未绑定，耗时：{times:.3f}s，已删除 {deleted} 个，删除失败 {a-deleted} 个")
         else:
             await sendMessage(msg, text=f"⚡扫描未绑定Bot任务 done\n  共检索出 {b} 个账户， {a}个未绑定，耗时：{times:.3f}s，如需删除请输入 `/syncunbound true`")
     else:

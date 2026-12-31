@@ -3,6 +3,7 @@ from pyrogram.enums import ChatMemberStatus
 from pyrogram.types import ChatMemberUpdated
 
 from bot import bot, group, LOGGER, _open
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.utils import tem_deluser
 from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 from bot.func_helper.emby import emby
@@ -10,57 +11,44 @@ from bot.func_helper.emby import emby
 
 @bot.on_chat_member_updated(filters.chat(group))
 async def leave_del_emby(_, event: ChatMemberUpdated):
-    if event.old_chat_member and not event.new_chat_member:
-        if not event.old_chat_member.is_member and event.old_chat_member.user:
-            user_id = event.old_chat_member.user.id
-            user_fname = event.old_chat_member.user.first_name
-            try:
-                e = sql_get_emby_by_tg(user_id)
-                if e is None or e.embyid is None:
-                    return
-                if await emby.emby_del(emby_id=e.embyid):
-                    sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
-                    tem_deluser()
-                    LOGGER.info(
-                        f'【退群删号】- {user_fname}-{user_id} 已经离开了群组，咕噜噜，ta的账户被吃掉啦！')
-                    await bot.send_message(chat_id=event.chat.id,
-                                           text=f'✅ [{user_fname}](tg://user?id={user_id}) 已经离开了群组，咕噜噜，ta的账户被吃掉啦！')
-                else:
-                    LOGGER.error(
-                        f'【退群删号】- {user_fname}-{user_id} 已经离开了群组，但是没能吃掉ta的账户，请管理员检查！')
-                    await bot.send_message(chat_id=event.chat.id,
-                                           text=f'❎ [{user_fname}](tg://user?id={user_id}) 已经离开了群组，但是没能吃掉ta的账户，请管理员检查！')
-                if _open.leave_ban:
-                    await bot.ban_chat_member(chat_id=event.chat.id, user_id=user_id)
-            except Exception as e:
-                LOGGER.error(f"【退群删号】- {user_id}: {e}")
-            else:
-                pass
-    elif event.old_chat_member and event.new_chat_member:
-        if event.new_chat_member.status is ChatMemberStatus.BANNED:
-            # print(2)
-            user_id = event.new_chat_member.user.id
-            user_fname = event.new_chat_member.user.first_name
-            try:
-                e = sql_get_emby_by_tg(user_id)
-                if e is None or e.embyid is None:
-                    return
-                if await emby.emby_del(emby_id=e.embyid):
-                    sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None,
-                                    ex=None)
-                    tem_deluser()
-                    LOGGER.info(
-                        f'【退群删号】- {user_fname}-{user_id} 已经离开了群组，咕噜噜，ta的账户被吃掉啦！')
-                    await bot.send_message(chat_id=event.chat.id,
-                                           text=f'✅ [{user_fname}](tg://user?id={user_id}) 已经离开了群组，咕噜噜，ta的账户被吃掉啦！')
-                else:
-                    LOGGER.error(
-                        f'【退群删号】- {user_fname}-{user_id} 已经离开了群组，但是没能吃掉ta的账户，请管理员检查！')
-                    await bot.send_message(chat_id=event.chat.id,
-                                           text=f'❎ [{user_fname}](tg://user?id={user_id}) 已经离开了群组，但是没能吃掉ta的账户，请管理员检查！')
-                if _open.leave_ban:
-                    await bot.ban_chat_member(chat_id=event.chat.id, user_id=user_id)
-            except Exception as e:
-                LOGGER.error(f"【退群删号】- {user_id}: {e}")
-            else:
-                pass
+    old, new = event.old_chat_member, event.new_chat_member
+    if old and not new and not old.is_member:
+        user = old.user
+    elif old and new and new.status is ChatMemberStatus.BANNED:
+        user = new.user
+    else:
+        return
+    if not user:
+        return
+
+    user_id = user.id
+    try:
+        async with get_user_lock(user_id):
+            current = sql_get_emby_by_tg(user_id, raise_on_error=True)
+            if not current or not current.embyid:
+                return
+            deleted = await emby.emby_del(emby_id=current.embyid) and sql_update_emby(
+                (Emby.tg == user_id) & (Emby.embyid == current.embyid),
+                embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
+            if deleted:
+                tem_deluser()
+    except Exception as exc:
+        LOGGER.error(f"【退群删号】处理失败 tg={user_id}: {type(exc).__name__}")
+        return
+
+    who = f'[{user.first_name}](tg://user?id={user_id})'
+    if deleted:
+        LOGGER.info(f"【退群删号】已删除 tg={user_id}")
+        text = f'✅ {who} 已经离开了群组，咕噜噜，ta的账户被吃掉啦！'
+    else:
+        LOGGER.error(f"【退群删号】删除未完成 tg={user_id}，请管理员检查")
+        text = f'❎ {who} 已经离开了群组，但是没能吃掉ta的账户，请管理员检查！'
+    try:
+        await bot.send_message(chat_id=event.chat.id, text=text)
+    except Exception as exc:
+        LOGGER.warning(f"【退群删号】通知失败 tg={user_id}: {type(exc).__name__}")
+    if _open.leave_ban:
+        try:
+            await bot.ban_chat_member(chat_id=event.chat.id, user_id=user_id)
+        except Exception as exc:
+            LOGGER.error(f"【退群删号】群封禁失败 tg={user_id}: {type(exc).__name__}")
