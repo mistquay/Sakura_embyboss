@@ -129,6 +129,37 @@ def test_activity_duplicate_does_not_delete_just_disabled_account(jobs, activity
     jobs.media.emby_del.assert_not_awaited()
 
 
+def test_activity_never_acts_on_duplicate_media_bindings(jobs, activity):
+    add_user(10, "shared", "c")
+    add_user(11, "shared", "a")
+    jobs.media.users.return_value = True, [
+        {"Id": "shared", "Name": "u11", "LastActivityDate": "2001-01-01T00:00:00Z"}]
+    run(activity.check_low_activity())
+    jobs.media.emby_del.assert_not_awaited()
+    jobs.media.emby_change_policy.assert_not_awaited()
+
+
+def test_activity_avoids_per_user_queries_for_recent_playback(jobs, activity):
+    recent = datetime.now().astimezone().isoformat()
+    for tg in range(10, 20):
+        add_user(tg, f"m{tg}", "b")
+    jobs.media.users.return_value = True, [
+        {"Id": f"m{tg}", "LastActivityDate": recent} for tg in range(10, 20)]
+    queries = []
+
+    def record(conn, cursor, statement, *args):
+        if "FROM emby" in statement:
+            queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        run(activity.check_low_activity())
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(queries) <= 1
+    jobs.media.emby_change_policy.assert_not_awaited()
+
+
 @pytest.fixture
 def sync(jobs):
     mod = jobs.load("modules/commands/syncs")

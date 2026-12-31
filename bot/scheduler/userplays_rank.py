@@ -7,7 +7,7 @@ from bot.func_helper.emby import emby
 from bot.func_helper.utils import convert_to_beijing_time, convert_s, cache, get_users, tem_deluser
 from bot.sql_helper import Session
 from bot.func_helper.concurrency import get_user_lock
-from bot.sql_helper.sql_emby import sql_get_emby_by_embyid, sql_credit_playback, Emby, sql_update_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg, sql_credit_playback, Emby, sql_update_emby
 from bot.func_helper.fix_bottons import plays_list_button
 
 
@@ -126,41 +126,48 @@ class Uplaysinfo:
                 continue
             if eid not in latest or (latest[eid] is not None and ac_date > latest[eid]):
                 latest[eid] = ac_date
+        # embyid 没有索引。只扫一次绑定表，白名单等其他等级也参与重号判断。
+        cutoffs = {'b': now - timedelta(days=activity_check_days), 'c': now - timedelta(days=15)}
+        try:
+            with Session() as session:
+                rows = session.query(Emby.tg, Emby.embyid, Emby.lv).filter(Emby.embyid.isnot(None)).all()
+        except Exception as exc:
+            LOGGER.warning(f"【活跃检测】读取绑定失败，跳过本轮：{type(exc).__name__}")
+            return
+        bindings = {}
+        for row in rows:
+            bindings[row.embyid] = None if row.embyid in bindings else row
         for eid, ac_date in latest.items():
-            if ac_date is None:
-                continue
-            candidate = sql_get_emby_by_embyid(eid)
-            if candidate is None or candidate.lv not in ('b', 'c'):
+            candidate = bindings.get(eid)
+            if not candidate or candidate.lv not in cutoffs or ac_date is None or ac_date >= cutoffs[candidate.lv]:
                 continue
             async with get_user_lock(candidate.tg):
-                e = sql_get_emby_by_embyid(eid)
-                if not e or e.tg != candidate.tg or e.lv != candidate.lv:
+                e = sql_get_emby_by_tg(candidate.tg)
+                if not e or e.embyid != eid or e.lv != candidate.lv:
                     continue
                 match = (Emby.tg == e.tg) & (Emby.embyid == eid) & (Emby.lv == e.lv)
                 if e.lv == 'c':
-                    if ac_date < now - timedelta(days=15):
-                        if await emby.emby_del(emby_id=e.embyid):
-                            if not sql_update_emby(match, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
-                                                   cr=None, ex=None):
-                                LOGGER.error(f'【活跃检测】远端已删除，本地清理失败 tg={e.tg}')
-                                continue
-                            tem_deluser()
-                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
-                            LOGGER.info(f"【活跃检测】- 删除账户 {e.name} #id{e.tg}")
-                        else:
-                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
-                            LOGGER.info(f"【活跃检测】- 删除账户失败 {e.name} #id{e.tg}")
+                    if await emby.emby_del(emby_id=e.embyid):
+                        if not sql_update_emby(match, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
+                                               cr=None, ex=None):
+                            LOGGER.error(f'【活跃检测】远端已删除，本地清理失败 tg={e.tg}')
+                            continue
+                        tem_deluser()
+                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
+                        LOGGER.info(f"【活跃检测】- 删除账户 {e.name} #id{e.tg}")
+                    else:
+                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
+                        LOGGER.info(f"【活跃检测】- 删除账户失败 {e.name} #id{e.tg}")
                 elif e.lv == 'b':
-                    if ac_date < now - timedelta(days=activity_check_days):
-                        if await emby.emby_change_policy(emby_id=e.embyid, disable=True):
-                            if not sql_update_emby(match, lv='c'):
-                                LOGGER.error(f'【活跃检测】远端已禁用，本地更新失败 tg={e.tg}')
-                                continue
-                            msg += f"**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
-                            LOGGER.info(f"【活跃检测】- 禁用账户 {e.name} #id{e.tg}：{activity_check_days}天未活跃")
-                        else:
-                            msg += f"**🎂活跃检测** - [{e.name}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
-                            LOGGER.info(f"【活跃检测】- 禁用账户 {e.name} #id{e.tg}：禁用失败啦！检查emby连通性")
+                    if await emby.emby_change_policy(emby_id=e.embyid, disable=True):
+                        if not sql_update_emby(match, lv='c'):
+                            LOGGER.error(f'【活跃检测】远端已禁用，本地更新失败 tg={e.tg}')
+                            continue
+                        msg += f"**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
+                        LOGGER.info(f"【活跃检测】- 禁用账户 {e.name} #id{e.tg}：{activity_check_days}天未活跃")
+                    else:
+                        msg += f"**🎂活跃检测** - [{e.name}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
+                        LOGGER.info(f"【活跃检测】- 禁用账户 {e.name} #id{e.tg}：禁用失败啦！检查emby连通性")
         msg += '**活跃检测结束**\n'
         n = 1000
         chunks = [msg[i:i + n] for i in range(0, len(msg), n)]
