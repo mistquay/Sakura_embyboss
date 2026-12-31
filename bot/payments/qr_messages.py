@@ -144,6 +144,8 @@ def qr_buttons(order: PayOrder, result: CreateResult):
 
 async def send_order_qr(chat_id: int, order: PayOrder, result: CreateResult, expire_at: datetime) -> Optional[int]:
     """私聊发送二维码图片并把 message_id 记到订单上。返回 message_id；发送失败抛异常。"""
+    if datetime.now() >= expire_at:
+        return None
     png = render_qrcode_png(result.value)
     photo = io.BytesIO(png)
     photo.name = "pay_qr.png"
@@ -153,11 +155,15 @@ async def send_order_qr(chat_id: int, order: PayOrder, result: CreateResult, exp
     message_id = getattr(message, "id", None)
     if not message_id:
         raise RuntimeError("收款消息未返回编号")
-    if not await asyncio.to_thread(sql_pay_order.set_qr_message, order.out_trade_no, chat_id, message_id):
-        # Telegram 发送期间已到账或关单，或数据库写入失败。只撤下刚发的消息。
+    saved = await asyncio.to_thread(sql_pay_order.set_qr_message, order.out_trade_no, chat_id, message_id)
+    expired = datetime.now() >= expire_at
+    if not saved or expired:
+        # 发送期间超时、已到账、关单或写入失败。先记消息编号，超时撤回失败仍可在关单时重试。
         sent = PayOrder(out_trade_no=order.out_trade_no, pay_channel=order.pay_channel,
                         chat_id=chat_id, qr_message_id=message_id)
-        await retire_order_qr(sent, "inactive")
+        await retire_order_qr(sent, "expired" if expired else "inactive")
+        if expired:
+            return None
         current = await asyncio.to_thread(sql_pay_order.get_order, order.out_trade_no)
         if current and current.status == STATUS_PENDING:
             raise RuntimeError("收款消息记录失败")
@@ -174,7 +180,11 @@ async def send_or_replace_qr(chat_id: int, order: PayOrder, result: CreateResult
         if not current or current.status != STATUS_PENDING or datetime.now() >= expire_at:
             return None
         if reused or current.qr_message_id:
-            await retire_order_qr(current, REASON_REPLACED)
+            if await retire_order_qr(current, REASON_REPLACED) == OUTCOME_FAILED:
+                raise RuntimeError("原收款消息未能撤回或标为失效")
+            current = await asyncio.to_thread(sql_pay_order.get_order, order.out_trade_no)
+            if not current or current.status != STATUS_PENDING:
+                return None
         return await send_order_qr(chat_id, current, result, expire_at)
 
 

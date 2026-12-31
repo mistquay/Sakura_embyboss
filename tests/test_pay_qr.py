@@ -194,3 +194,54 @@ def test_two_replacements_of_same_snapshot_retire_intermediate_qr(db, order):
         qr_messages.set_client_getter(old)
     assert [c[2] for c in client.calls if c[0] == "delete"] == [777, 1]
     assert db.order.get_order(order.out_trade_no).qr_message_id == 2
+
+
+@pytest.mark.parametrize("expire_when", ["retiring", "sending"])
+def test_qr_expires_during_telegram_wait(db, order, monkeypatch, expire_when):
+    now = datetime.now()
+    deadline = now + timedelta(seconds=1)
+
+    class Clock:
+        current = deadline - timedelta(seconds=1)
+
+        @classmethod
+        def now(cls):
+            return cls.current
+
+    class DelayedClient(FakeClient):
+        async def delete_messages(self, *args):
+            if expire_when == "retiring":
+                Clock.current = deadline
+            return await super().delete_messages(*args)
+
+        async def send_photo(self, *args, **kwargs):
+            Clock.current = deadline
+            return await super().send_photo(*args, **kwargs)
+
+    monkeypatch.setattr(qr_messages, "datetime", Clock)
+    client = DelayedClient()
+    old = use(client)
+    try:
+        result = CreateResult(trade_no="T", kind="payurl", value="https://pay.example.com/1")
+        sent = run(qr_messages.send_or_replace_qr(400, order, result, deadline, True))
+    finally:
+        qr_messages.set_client_getter(old)
+    assert sent is None
+    if expire_when == "sending":
+        assert ("delete", 400, 4321) in client.calls
+    else:
+        assert not any(call[0] == "photo" for call in client.calls)
+    assert db.order.get_order(order.out_trade_no).qr_message_id is None
+
+
+def test_failed_retirement_never_overwrites_only_live_qr_reference(db, order):
+    client = FakeClient(delete_exc=ConnectionError(), media_exc=ConnectionError(), caption_exc=ConnectionError())
+    old = use(client)
+    try:
+        result = CreateResult(trade_no="T", kind="payurl", value="https://pay.example.com/1")
+        with pytest.raises(RuntimeError):
+            run(qr_messages.send_or_replace_qr(400, order, result, datetime.now() + timedelta(minutes=5), True))
+    finally:
+        qr_messages.set_client_getter(old)
+    assert not any(call[0] == "photo" for call in client.calls)
+    assert db.order.get_order(order.out_trade_no).qr_message_id == 777
