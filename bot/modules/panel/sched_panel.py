@@ -81,7 +81,7 @@ def _schedule(method, enabled):
     return scheduler.remove_job(job_id=args['id'], jobstore='default')
 
 
-@bot.on_callback_query(filters.regex('^sched(?:-|$)') & admins_on_filter)
+@bot.on_callback_query(filters.regex('^(?:sched|jobset)(?:-|$)') & admins_on_filter)
 async def sched_change_policy(_, call):
     parts = call.data.split('-')
     if len(parts) != 3 or parts[1] not in action_dict or parts[2] not in ('0', '1'):

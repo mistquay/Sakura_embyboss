@@ -799,9 +799,9 @@ async def xs_admin_user(_, call):
     btn = []
     if a.embyid:
         if a.lv == 'b':
-            btn.append(('🔒 封印', f'xsa:od:{sid_hex}:{tg}'))
+            btn.append(('🔒 封印', f'xsa:bd:{sid_hex}:{tg}'))
         else:
-            btn.append(('🔓 解封', f'xsa:oe:{sid_hex}:{tg}'))
+            btn.append(('🔓 解封', f'xsa:be:{sid_hex}:{tg}'))
         btn.append(('🗑 删除', f'xsa:ox:{sid_hex}:{tg}'))
     btn.append(('🗂 档案', f'xsq:u:{tg}'))
     btn.append(('🔙 列表', f'xsq:l:{sid_hex}:0'))
@@ -836,12 +836,12 @@ async def _apply_account_policy(_, call, disable):
     await xs_admin_user(_, call)
 
 
-@bot.on_callback_query(filters.regex('^xsa:od:') & admins_on_filter)
+@bot.on_callback_query(filters.regex('^xsa:(?:od|bd):') & admins_on_filter)
 async def xs_admin_disable(_, call):
     await _apply_account_policy(_, call, True)
 
 
-@bot.on_callback_query(filters.regex('^xsa:oe:') & admins_on_filter)
+@bot.on_callback_query(filters.regex('^xsa:(?:oe|be):') & admins_on_filter)
 async def xs_admin_enable(_, call):
     await _apply_account_policy(_, call, False)
 
@@ -859,7 +859,7 @@ async def xs_admin_delete_ask(_, call):
         f'**确认删除体验服账号？**\n\n用户名：`{a.name}`\nTG：`{a.tg}`\n'
         '远端账号、本地记录及所占名额都会被清理。',
         buttons=ikb([
-            [('✅ 确认删除', f'xsa:oxc:{sid_hex}:{tg}')],
+            [('✅ 确认删除', f'xsa:oxv:{sid_hex}:{tg}')],
             [('🔙 取消', f'xsa:u:{sid_hex}:{tg}')],
         ]),
     )
@@ -867,7 +867,7 @@ async def xs_admin_delete_ask(_, call):
         _account_prompt(call, a, action='admin_delete')
 
 
-@bot.on_callback_query(filters.regex('^xsa:oxc:') & admins_on_filter)
+@bot.on_callback_query(filters.regex('^xsa:(?:oxc|oxv):') & admins_on_filter)
 async def xs_admin_delete_cb(_, call):
     _, _, sid_hex, tg_s = call.data.split(':')
     sid, tg = _dec(sid_hex), int(tg_s)

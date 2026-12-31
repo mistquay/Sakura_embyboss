@@ -128,20 +128,43 @@ def test_info_reply_uses_telegram_id_only(panel):
     assert get_user(USER).name in panel.env.cr.sendPhoto.await_args.kwargs["caption"]
 
 
-@pytest.mark.parametrize("action", ["closeemby", "user_ban", "embyextralib_block"])
+def test_kk_controls_cannot_trigger_legacy_handlers_after_rollback(panel):
+    from pyrogram.types import CallbackQuery, User
+    panel.env.fb.extra_emby_libs = ["lib"]
+    _, kb = run(panel.env.fb.cr_kk_ikb(USER, "test"))
+    data = [b.callback_data for row in kb.inline_keyboard for b in row if b.callback_data]
+    # 旧版正则是子串匹配，而且只读取第一个连字符后的 TG 号，忽略了绑定标记。
+    legacy = ("closeemby", "user_ban", "embyextralib_block", "embyextralib_unblock")
+    assert not any(action in value for value in data for action in legacy)
+    for prefix, fn in (("kkdel", panel.kk.close_emby), ("kkban", panel.kk.kk_user_ban),
+                       ("kkliboff", panel.kk.user_embyextralib_block)):
+        value = next(v for v in data if v.startswith(prefix))
+        query = CallbackQuery(client=bot.bot, id="1", from_user=User(id=OWNER), chat_instance="1", data=value)
+        handler_filter = next(flt for kind, flt, handler in bot.bot.handlers if handler is fn)
+        assert run(handler_filter(bot.bot, query))
+
+
+def test_kk_legacy_delete_requires_fresh_panel(panel):
+    call = NS(from_user=panel.owner, answer=AsyncMock(), data=f"closeemby-{USER}")
+    run(panel.kk.close_emby(None, call))
+    assert not panel.media.deleted
+    assert get_user(USER).embyid == UUID
+
+
+@pytest.mark.parametrize("action", ["kkdel", "kkban", "kkliboff"])
 def test_kk_panel_rejects_replaced_binding(panel, action):
     panel.env.fb.extra_emby_libs = ["lib"]
     call = button(panel, action)
     assert sql_update_emby(Emby.tg == USER, embyid=OTHER_UUID)
-    handler = {"closeemby": panel.kk.close_emby, "user_ban": panel.kk.kk_user_ban,
-               "embyextralib_block": panel.kk.user_embyextralib_block}[action]
+    handler = {"kkdel": panel.kk.close_emby, "kkban": panel.kk.kk_user_ban,
+               "kkliboff": panel.kk.user_embyextralib_block}[action]
     run(handler(None, call))
     panel.media.emby_change_policy.assert_not_awaited()
     assert not panel.media.deleted and not panel.media.hidden
 
 
 def test_repeat_ban_click_never_toggles_back(panel):
-    call = button(panel, "user_ban")
+    call = button(panel, "kkban")
 
     async def both():
         await asyncio.gather(panel.kk.kk_user_ban(None, call), panel.kk.kk_user_ban(None, call))
@@ -152,7 +175,7 @@ def test_repeat_ban_click_never_toggles_back(panel):
 
 
 def test_kk_failed_database_cleanup_does_not_release_slot(panel):
-    call = button(panel, "closeemby")
+    call = button(panel, "kkdel")
     panel.kk.sql_update_emby = Mock(return_value=False)
     run(panel.kk.close_emby(None, call))
     assert panel.media.deleted == [UUID]

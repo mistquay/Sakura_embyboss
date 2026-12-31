@@ -15,7 +15,8 @@ from test_callback_ids import env
 def test_schedule_button_targets(env):
     kb = env.fb.sched_buttons()
     data = {button.callback_data for row in kb.inline_keyboard for button in row}
-    assert {'sched-check_ex-0', 'sched-low_activity-1', 'sched-partition_check-0'} <= data
+    assert not any("sched" in value for value in data)  # 旧版匹配后会直接反转状态
+    assert {'jobset-check_ex-0', 'jobset-low_activity-1', 'jobset-partition_check-0'} <= data
 
 
 def test_real_scheduler_honors_declared_misfire_window(jobs):
@@ -65,7 +66,7 @@ def test_schedule_failure_does_not_persist_wrong_state(controls, failure):
         controls.scheduler.add_job.return_value = False
     else:
         controls.save_config.side_effect = OSError
-    call = NS(data="sched-check_ex-1", message=NS())
+    call = NS(data="jobset-check_ex-1", message=NS())
     run(controls.sched_change_policy(None, call))
     assert not controls.schedall.check_ex
     if failure == "scheduler":
@@ -75,7 +76,7 @@ def test_schedule_failure_does_not_persist_wrong_state(controls, failure):
 
 
 def test_repeated_schedule_click_keeps_intended_state(controls):
-    call = NS(data="sched-check_ex-1", message=NS())
+    call = NS(data="jobset-check_ex-1", message=NS())
     run(controls.sched_change_policy(None, call))
     run(controls.sched_change_policy(None, call))
     assert controls.schedall.check_ex
@@ -92,7 +93,7 @@ def test_legacy_button_refresh_only(controls):
 def test_turn_off_save_failure_reschedules(controls):
     controls.schedall.check_ex = True
     controls.save_config.side_effect = OSError
-    run(controls.sched_change_policy(None, NS(data="sched-check_ex-0", message=NS())))
+    run(controls.sched_change_policy(None, NS(data="jobset-check_ex-0", message=NS())))
     assert controls.schedall.check_ex
     controls.scheduler.add_job.assert_called_once()
 

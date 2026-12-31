@@ -443,7 +443,8 @@ async def cr_kk_ikb(uid, first, exact=True):
             ban = "🌟 解除禁用" if lv == "**已禁用**" else '💢 禁用账户'
             target = kk_target(uid, embyid)
             action = 'enable' if lv == "**已禁用**" else 'disable'
-            keyboard = [[ban, f'user_ban-{target}-{action}'], ['⚠️ 删除账户', f'closeemby-{target}']]
+            # 回退旧版时不能让只看 TG ID 的处理器忽略账号标记后仍执行。
+            keyboard = [[ban, f'kkban-{target}-{action}'], ['⚠️ 删除账户', f'kkdel-{target}']]
             if len(extra_emby_libs) > 0:
                 success, rep = await emby.user(emby_id=embyid)
                 if success:
@@ -459,23 +460,23 @@ async def cr_kk_ikb(uid, first, exact=True):
                         # 判断额外媒体库是否显示
                         if enable_all_folders is True:
                             # 如果启用所有文件夹，额外媒体库是显示的,显示关闭按钮
-                            libs, embyextralib = ['关闭', f'embyextralib_block-{target}']
+                            libs, embyextralib = ['关闭', f'kkliboff-{target}']
                         elif extra_folder_ids and len(extra_folder_ids) > 0:
                             # 检查额外媒体库的文件夹ID是否都在启用列表中
                             if all(folder_id in current_enabled_folders for folder_id in extra_folder_ids):
                                 # 额外媒体库已启用，显示关闭按钮
-                                libs, embyextralib = ['关闭', f'embyextralib_block-{target}']
+                                libs, embyextralib = ['关闭', f'kkliboff-{target}']
                             else:
                                 # 额外媒体库未启用，显示开启按钮
-                                libs, embyextralib = ['开启', f'embyextralib_unblock-{target}']
+                                libs, embyextralib = ['开启', f'kklibon-{target}']
                         else:
                             # 如果无法获取额外媒体库的文件夹ID，默认显示为未启用状态
-                            libs, embyextralib = ['关闭', f'embyextralib_block-{target}']
+                            libs, embyextralib = ['关闭', f'kkliboff-{target}']
                         keyboard.append([f'{libs} 额外媒体库', embyextralib])
                     except Exception as e:
                         # 如果获取策略信息失败，默认显示为未启用状态
                         LOGGER.error(f"获取额外媒体库状态失败: {str(e)}")
-                        keyboard.append([f'关闭额外媒体库', f'embyextralib_block-{target}'])
+                        keyboard.append([f'关闭额外媒体库', f'kkliboff-{target}'])
             try:
                 rst = await emby.emby_cust_commit(emby_id=embyid, days=30)
                 last_time = rst[0][0]
@@ -540,7 +541,7 @@ def sched_buttons():
     for key, label in items:
         enabled = getattr(schedall, key, key == 'partition_check')
         icon = '✅' if enabled else '❎'
-        buttons.append(InlineButton(f'{icon} {label}', f'sched-{key}-{int(not enabled)}'))
+        buttons.append(InlineButton(f'{icon} {label}', f'jobset-{key}-{int(not enabled)}'))
     keyboard.add(*buttons)
     keyboard.row(InlineButton(f'🫧 返回', 'manage'))
     return keyboard

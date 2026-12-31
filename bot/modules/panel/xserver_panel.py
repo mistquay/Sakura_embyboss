@@ -610,13 +610,13 @@ async def xs_del(_, call):
         return await callAnswer(call, '💦 你在该服务器没有账号', True)
     await callAnswer(call, '⚠️ 注销将立即删除账号并回收名额', True)
     shown = await editMessage(call, f'**⚠️ 确认注销 `{a.name}` ？**\n\n账号将被立即删除，名额归还。',
-                      buttons=ikb([[('🎯 确认注销', f'xs:dc:{_enc(sid)}')],
+                      buttons=ikb([[('🎯 确认注销', f'xs:dx:{_enc(sid)}')],
                                    [('🔙 取消', f'xs:h:{_enc(sid)}')]]))
     if shown is True:
         _account_prompt(call, a)
 
 
-@bot.on_callback_query(filters.regex('^xs:dc:') & user_in_group_on_filter)
+@bot.on_callback_query(filters.regex('^xs:(?:dc|dx):') & user_in_group_on_filter)
 async def xs_del_confirm(_, call):
     sid = _dec(call.data.split(':')[2])
     tg = call.from_user.id

@@ -653,6 +653,20 @@ class OpenFlowTests(unittest.TestCase):
         self.assertIsNone(sx.xacc_get("test", 111))
         self.assertTrue(any("状态异常" in str(item) for item in captured))
 
+    def test_rollback_cannot_run_legacy_account_actions(self):
+        setup_server()
+        add_main(111)
+        patch_service(FakeService())
+        open_account(FakeCall(111), "test", "t_old", "pw", "9")
+        sid = xp._enc("test")
+        captured.clear()
+        run(xp.xs_del(None, FakeCall(111, f"xs:d:{sid}")))
+        run(xa.xs_admin_user(None, FakeCall(1, f"xsa:u:{sid}:111")))
+        run(xa.xs_admin_delete_ask(None, FakeCall(1, f"xsa:ox:{sid}:111")))
+        data = [value for item in captured if item[0] == "edit" for row in item[2] for _, value in row]
+        self.assertTrue({f"xs:dx:{sid}", f"xsa:oxv:{sid}:111", f"xsa:bd:{sid}:111"} <= set(data))
+        self.assertFalse(any(value.startswith(("xs:dc:", "xsa:oxc:", "xsa:od:", "xsa:oe:")) for value in data))
+
     def test_old_confirmation_does_not_delete_new_account(self):
         setup_server()
         add_main(111)
@@ -1104,7 +1118,7 @@ class AdminPanelEntryTests(unittest.TestCase):
         sid_hex = xp._enc("test")
         run(xa.xs_admin_user(None, FakeCall(1, f"xsa:u:{sid_hex}:2005")))
         sx.xacc_update("test", 2005, embyid="next")
-        run(xa.xs_admin_disable(None, FakeCall(1, f"xsa:od:{sid_hex}:2005")))
+        run(xa.xs_admin_disable(None, FakeCall(1, f"xsa:bd:{sid_hex}:2005")))
         self.assertFalse(svc.policy)
         self.assertEqual(sx.xacc_get("test", 2005).lv, "b")
 
@@ -1137,7 +1151,7 @@ class AdminPanelEntryTests(unittest.TestCase):
         self.assertTrue(any("确认删除体验服账号" in str(item) for item in captured))
 
         captured.clear()
-        run(xa.xs_admin_delete_cb(None, FakeCall(1, f"xsa:oxc:{sid_hex}:2003")))
+        run(xa.xs_admin_delete_cb(None, FakeCall(1, f"xsa:oxv:{sid_hex}:2003")))
 
         self.assertIsNone(sx.xacc_get("test", 2003))
         self.assertEqual(svc.deleted, ["ID-t_delete"])
@@ -1298,7 +1312,7 @@ class ReopenTests(unittest.TestCase):
         patch_service(FakeService())
         open_account(FakeCall(1004), "test", "t_iris", None, "1", copied=False)
         run(xp.xs_del(None, FakeCall(1004, "xs:d:" + xp._enc("test"))))
-        run(xp.xs_del_confirm(None, FakeCall(1004, "xs:dc:" + xp._enc("test"))))
+        run(xp.xs_del_confirm(None, FakeCall(1004, "xs:dx:" + xp._enc("test"))))
         open_account(FakeCall(1004), "test", "t_iris2", None, "1", copied=False)
         with sx.Session() as s:
             h = s.query(sx.XserverHistory).filter_by(server_id="test", tg=1004).first()

@@ -56,7 +56,7 @@ async def user_info(_, msg):
 
 
 # 封禁或者解除
-@bot.on_callback_query(filters.regex('user_ban'))
+@bot.on_callback_query(filters.regex('^(?:user_ban|kkban)-'))
 async def kk_user_ban(_, call):
     if not judge_admins(call.from_user.id):
         return await call.answer("请不要以下犯上 ok？", show_alert=True)
@@ -75,7 +75,7 @@ async def kk_user_ban(_, call):
             return await editMessage(call, '💢 ta 没有注册账户。', timer=60)
         disable = e.lv != "c"
         action = "disable" if disable else "enable"
-        if call.data != f"user_ban-{kk_target(b, e.embyid)}-{action}":
+        if call.data != f"kkban-{kk_target(b, e.embyid)}-{action}":
             return await editMessage(call, "⚠️ 账户或状态已变化，请重新查询。")
         text = f'🎯 管理员 [{call.from_user.first_name}](tg://user?id={call.from_user.id}) 对 [{first.first_name}](tg://user?id={b}) - {e.name} 的'
         if not await emby.emby_change_policy(emby_id=e.embyid, disable=disable):
@@ -91,7 +91,7 @@ async def kk_user_ban(_, call):
 
 
 # 开通额外媒体库
-@bot.on_callback_query(filters.regex('embyextralib_unblock'))
+@bot.on_callback_query(filters.regex('^(?:embyextralib_unblock|kklibon)-'))
 async def user_embyextralib_unblock(_, call):
     if not judge_admins(call.from_user.id):
         return await call.answer("请不要以下犯上 ok？", show_alert=True)
@@ -123,7 +123,7 @@ async def user_embyextralib_unblock(_, call):
 
 
 # 隐藏额外媒体库
-@bot.on_callback_query(filters.regex('embyextralib_block'))
+@bot.on_callback_query(filters.regex('^(?:embyextralib_block|kkliboff)-'))
 async def user_embyextralib_block(_, call):
     if not judge_admins(call.from_user.id):
         return await call.answer("请不要以下犯上 ok？", show_alert=True)
@@ -181,7 +181,7 @@ async def gift(_, call):
 
 
 # 删除账户
-@bot.on_callback_query(filters.regex('closeemby'))
+@bot.on_callback_query(filters.regex('^(?:closeemby|kkdel)-'))
 async def close_emby(_, call):
     if not judge_admins(call.from_user.id):
         return await call.answer("请不要以下犯上 ok？", show_alert=True)
@@ -196,7 +196,7 @@ async def close_emby(_, call):
     first = await bot.get_chat(b)
     async with get_user_lock(b):
         e = sql_get_emby_by_tg(b)
-        if not e or not e.embyid or call.data != f"closeemby-{kk_target(b, e.embyid)}":
+        if not e or not e.embyid or call.data != f"kkdel-{kk_target(b, e.embyid)}":
             return await editMessage(call, '⚠️ 账户已变化，请重新查询。')
         deleted = await emby.emby_del(emby_id=e.embyid)
         if deleted:
