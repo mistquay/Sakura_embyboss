@@ -1,63 +1,45 @@
-from collections import defaultdict
 from datetime import datetime
-from typing import List, Set
 
 from bot import partition_libs, bot, LOGGER
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.sql_helper.sql_partition import (
-    sql_get_active_grants_for_users,
+    sql_get_active_grants_by_user,
     sql_get_expired_grants,
     sql_mark_grants_expired,
 )
 
 
 async def check_partition_access():
-    """
-    定时检查分区授权是否到期，过期则收回对应库的访问权限。
-    """
+    """到期名单仅用来定位用户，撤销前重新核对授权，避免覆盖刚完成的续期。"""
     now = datetime.now()
     if not partition_libs:
         return
 
     expired = sql_get_expired_grants(now)
-    if not expired:
-        return
-
-    by_user = defaultdict(list)
-    for grant in expired:
-        by_user[grant.tg].append(grant)
-
-    active_map = sql_get_active_grants_for_users(list(by_user.keys()), now)
-
-    processed_ids: List[int] = []
-
-    for tg_id, grants in by_user.items():
-        try:
-            emby_row = sql_get_emby_by_tg(tg_id, raise_on_error=True)
-        except Exception as exc:
-            LOGGER.warning(f"分区到期查询账号失败，保留待重试：{type(exc).__name__}")
-            break
-        if not emby_row or not emby_row.embyid:
-            processed_ids.extend([g.id for g in grants])
-            continue
-
-        # 当前仍然有效的分区集合
-        active_parts = {g.partition for g in active_map.get(tg_id, [])}
-        keep_libs: Set[str] = set()
-        for part in active_parts:
-            keep_libs.update(partition_libs.get(part, []))
-
-        # 需要撤销的库集合
-        revoke_libs: Set[str] = set()
-        for grant in grants:
-            revoke_libs.update(partition_libs.get(grant.partition, []))
-
-        # 只隐藏那些不再被其它分区授权覆盖的库
-        hide_targets = [lib for lib in revoke_libs if lib not in keep_libs]
-        if hide_targets and not await emby.hide_folders_by_names(emby_row.embyid, hide_targets):
-            LOGGER.warning(f"分区到期隐藏失败，保留待重试 tg={tg_id}")
-            continue
+    for tg_id in dict.fromkeys(g.tg for g in expired):
+        async with get_user_lock(tg_id):
+            try:
+                account = sql_get_emby_by_tg(tg_id, raise_on_error=True)
+                due = sql_get_expired_grants(now, tg_id)
+                active = sql_get_active_grants_by_user(tg_id, now)
+            except Exception as exc:
+                LOGGER.warning(f"分区到期查询失败，保留待重试：{type(exc).__name__}")
+                break
+            grants = [g for g in due if account and account.embyid
+                      and (not g.embyid or g.embyid == account.embyid)]
+            keep = {lib for g in active for lib in partition_libs.get(g.partition, [])}
+            revoke = {lib for g in grants for lib in partition_libs.get(g.partition, [])}
+            hide_targets = sorted(revoke - keep)
+            if hide_targets and not await emby.hide_folders_by_names(account.embyid, hide_targets):
+                LOGGER.warning(f"分区到期隐藏失败，保留待重试 tg={tg_id}")
+                continue
+            if not sql_mark_grants_expired([g.id for g in due], now):
+                LOGGER.warning(f"分区到期状态写入未确认 tg={tg_id}")
+                continue
+            if not grants:
+                continue
 
         expired_parts = sorted({g.partition for g in grants})
         expired_parts_text = "、".join(expired_parts)
@@ -78,8 +60,4 @@ async def check_partition_access():
         try:
             await bot.send_message(tg_id, notice)
         except Exception as e:
-            LOGGER.warning("分区到期通知发送失败 tg=%s: %s", tg_id, e)
-
-        processed_ids.extend([g.id for g in grants])
-
-    sql_mark_grants_expired(processed_ids)
+            LOGGER.warning(f"分区到期通知发送失败 tg={tg_id}: {type(e).__name__}")

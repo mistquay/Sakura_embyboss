@@ -84,6 +84,7 @@ def sql_upsert_partition_grant(
                     grant.expires_at = expires_at
                 grant.status = "active"
                 grant.code = code or grant.code
+                grant.embyid = embyid
                 grant.embyname = embyname or grant.embyname
                 grant.updated_at = datetime.now()
             else:
@@ -136,30 +137,31 @@ def sql_get_active_grants_for_users(user_ids: List[int], now: datetime) -> Dict[
     return result
 
 
-def sql_get_expired_grants(now: datetime) -> List[PartitionGrant]:
+def sql_get_expired_grants(now: datetime, tg: Optional[int] = None) -> List[PartitionGrant]:
     with Session() as session:
-        return (
-            session.query(PartitionGrant)
-            .filter(
-                PartitionGrant.status == "active",
-                PartitionGrant.expires_at <= now,
-            )
-            .all()
-        )
+        grants = session.query(PartitionGrant).filter(
+            PartitionGrant.status == "active", PartitionGrant.expires_at <= now)
+        if tg is not None:
+            grants = grants.filter(PartitionGrant.tg == tg)
+        return grants.all()
 
 
-def sql_mark_grants_expired(ids: List[int]) -> None:
+def sql_mark_grants_expired(ids: List[int], cutoff: datetime) -> bool:
     if not ids:
-        return
+        return True
     with Session() as session:
         try:
-            session.query(PartitionGrant).filter(PartitionGrant.id.in_(ids)).update(
+            count = session.query(PartitionGrant).filter(
+                PartitionGrant.id.in_(ids), PartitionGrant.status == "active",
+                PartitionGrant.expires_at <= cutoff).update(
                 {PartitionGrant.status: "expired", PartitionGrant.updated_at: datetime.now()},
                 synchronize_session=False,
             )
             session.commit()
+            return count == len(ids)
         except Exception:
             session.rollback()
+            return False
 
 
 def sql_list_partition_codes(limit: int = 50, offset: int = 0) -> List[PartitionCode]:
@@ -290,6 +292,7 @@ def sql_redeem_partition_code_atomic(
                     grant.expires_at = expires_at
                 grant.status = "active"
                 grant.code = code
+                grant.embyid = embyid
                 grant.embyname = embyname or grant.embyname
                 grant.updated_at = datetime.now()
             else:

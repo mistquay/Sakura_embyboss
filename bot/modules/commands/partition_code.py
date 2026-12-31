@@ -2,6 +2,7 @@ from datetime import datetime
 
 
 from bot import LOGGER, partition_libs
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.sql_helper.sql_partition import (
@@ -11,6 +12,11 @@ from bot.sql_helper.sql_partition import (
 
 
 async def _redeem_partition_code(code: str, tg_id: int):
+    async with get_user_lock(tg_id):
+        return await _redeem_locked(code, tg_id)
+
+
+async def _redeem_locked(code: str, tg_id: int):
     now = datetime.now()
 
     record = sql_get_partition_code(code)
@@ -36,7 +42,9 @@ async def _redeem_partition_code(code: str, tg_id: int):
     if not ok or not partition or not expires_at:
         return False, "❌ 分区码无效或已被使用。"
 
-    await emby.show_folders_by_names(emby_row.embyid, libs)
+    if not await emby.show_folders_by_names(emby_row.embyid, libs):
+        LOGGER.error(f"分区码已入账，媒体服同步失败，需人工核对 tg={tg_id}")
+        return False, f"⚠️ 分区已记至 {expires_at:%Y-%m-%d %H:%M:%S}，媒体库同步失败，请联系管理员核对。"
     libs_text = "、".join(libs)
     return (
         True,
