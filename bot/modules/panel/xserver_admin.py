@@ -665,7 +665,7 @@ async def _xs_admin_extend(msg, args, sid):
     if a is None or not a.embyid:
         return await _command_reply(msg, f'❌ `{sid}` 未找到已开通账号 `{args[0]}`')
     async with get_user_lock(a.tg):
-        current = xacc_get(sid, a.tg)
+        current = xacc_get(sid, a.tg, unique=True)
         if not current or current.embyid != a.embyid:
             return await _command_reply(msg, '❌ 账号已变化，请重新查询')
         a = current
@@ -714,7 +714,7 @@ async def remove_xs_account(sid: str, a, operator_id: int):
     远端删不掉（且远端仍存在）时中止，不动本地记录。返回 (是否已删除, 给管理员的提示)。
     """
     async with get_user_lock(a.tg):
-        current = xacc_get(sid, a.tg)
+        current = xacc_get(sid, a.tg, unique=True)
         if not current or current.embyid != a.embyid:
             return False, '❌ 账号已变化，请重新查询'
         xc = _xc_of(sid)
@@ -814,7 +814,7 @@ async def _apply_account_policy(_, call, disable):
     _, _, sid_hex, tg_s = call.data.split(':')
     sid, tg = _dec(sid_hex), int(tg_s)
     async with get_user_lock(tg):
-        a = xacc_get(sid, tg)
+        a = xacc_get(sid, tg, unique=True)
         if not a or not a.embyid:
             return await callAnswer(call, '❌ 无有效账号', True)
         action = 'disable' if disable else 'enable'
@@ -872,7 +872,7 @@ async def xs_admin_delete_cb(_, call):
     _, _, sid_hex, tg_s = call.data.split(':')
     sid, tg = _dec(sid_hex), int(tg_s)
     async with get_user_lock(tg):
-        a = xacc_get(sid, tg)
+        a = xacc_get(sid, tg, unique=True)
         if not a or not a.embyid:
             return await callAnswer(call, '❌ 无有效账号', True)
         if not _account_prompt(call, a, action='admin_delete', consume=True):

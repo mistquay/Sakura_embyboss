@@ -8,7 +8,7 @@ from bot.func_helper.emby import emby
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import deleteMessage, sendMessage
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, sql_matches_media_account, Emby
 from bot.sql_helper.sql_emby2 import get_all_emby2, sql_get_emby2, sql_update_emby2, Emby2
 
 
@@ -57,7 +57,7 @@ async def _adjust(original, unbound, days):
             e = rows[0] if rows else None
         else:
             e = sql_get_emby_by_tg(original.tg)
-        if not e or e.embyid != original.embyid:
+        if not e or e.embyid != original.embyid or not sql_matches_media_account(e):
             return None, '⚠️ 账户状态变化或查询失败，请重新确认。'
 
         now = datetime.now()

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import event
 
-from bot.sql_helper import Session, engine, sql_emby2  # noqa: F401  复核账号需要同时检查未绑定表
+from bot.sql_helper import Session, engine
 from bot.sql_helper.sql_code import Code
 from bot.sql_helper.sql_emby import Emby, sql_update_emby
 from conftest import add_user, get_user, run

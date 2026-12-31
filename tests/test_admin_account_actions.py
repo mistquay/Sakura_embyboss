@@ -217,6 +217,29 @@ def test_urm_numeric_name_does_not_delete_same_number_telegram_user(panel):
     assert get_user(USER).embyid is None
 
 
+@pytest.mark.parametrize("action", ["kkdel", "kkban", "kkliboff", "rmemby", "urm", "self"])
+def test_duplicate_media_binding_protects_other_account(panel, action):
+    from test_callback_ids import _verify_delme, click
+    assert sql_update_emby(Emby.tg == OTHER, embyid=UUID)
+    if action == "self":
+        assert sql_update_emby(Emby.tg == USER, pwd2="1234")
+        _verify_delme(panel.env, USER)
+        click(panel.env, USER, "delemby")
+    elif action.startswith("kk"):
+        panel.env.fb.extra_emby_libs = ["lib"]
+        handler = {"kkdel": panel.kk.close_emby, "kkban": panel.kk.kk_user_ban,
+                   "kkliboff": panel.kk.user_embyextralib_block}[action]
+        run(handler(None, button(panel, action)))
+    else:
+        msg = NS(reply=AsyncMock(), command=[action, get_user(USER).name], from_user=panel.owner,
+                 sender_chat=None, reply_to_message=None)
+        handler = panel.env.cr.urm_user if action == "urm" else panel.rm.rmemby_user
+        run(handler(None, msg))
+    assert panel.media.deleted == [] and not panel.media.hidden
+    panel.media.emby_change_policy.assert_not_awaited()
+    assert get_user(OTHER).embyid == get_user(USER).embyid == UUID
+
+
 def _info_button(panel, action):
     panel.env.cr.callAnswer = AsyncMock()
     return NS(data=f"uinfo_{action}-{UUID}", from_user=panel.owner,

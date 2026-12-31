@@ -12,7 +12,7 @@ from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.fix_bottons import cr_kk_ikb, gog_rester_ikb, kk_target
 from bot.func_helper.msg_utils import deleteMessage, sendMessage, editMessage
 from bot.func_helper.utils import judge_admins, cr_link_two, tem_deluser
-from bot.sql_helper.sql_emby import sql_add_emby, sql_get_emby_by_tg, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_add_emby, sql_get_emby_by_tg, sql_update_emby, Emby, sql_matches_media_account
 
 
 # 管理用户
@@ -75,7 +75,7 @@ async def kk_user_ban(_, call):
             return await editMessage(call, '💢 ta 没有注册账户。', timer=60)
         disable = e.lv != "c"
         action = "disable" if disable else "enable"
-        if call.data != f"kkban-{kk_target(b, e.embyid)}-{action}":
+        if call.data != f"kkban-{kk_target(b, e.embyid)}-{action}" or not sql_matches_media_account(e):
             return await editMessage(call, "⚠️ 账户或状态已变化，请重新查询。")
         text = f'🎯 管理员 [{call.from_user.first_name}](tg://user?id={call.from_user.id}) 对 [{first.first_name}](tg://user?id={b}) - {e.name} 的'
         if not await emby.emby_change_policy(emby_id=e.embyid, disable=disable):
@@ -101,7 +101,7 @@ async def user_embyextralib_unblock(_, call):
     if not e or not e.embyid:
         await editMessage(call, f'💢 ta 没有注册账户。', timer=60)
         return
-    if call.data.split("-", 1)[1] != kk_target(tgid, e.embyid):
+    if call.data.split("-", 1)[1] != kk_target(tgid, e.embyid) or not sql_matches_media_account(e):
         return await editMessage(call, "⚠️ 账户已变化，请重新查询。")
     embyid = e.embyid
     success, rep = await emby.user(emby_id=embyid)
@@ -133,7 +133,7 @@ async def user_embyextralib_block(_, call):
     if not e or not e.embyid:
         await editMessage(call, f'💢 ta 没有注册账户。', timer=60)
         return
-    if call.data.split("-", 1)[1] != kk_target(tgid, e.embyid):
+    if call.data.split("-", 1)[1] != kk_target(tgid, e.embyid) or not sql_matches_media_account(e):
         return await editMessage(call, "⚠️ 账户已变化，请重新查询。")
     embyid = e.embyid
     success, rep = await emby.user(emby_id=embyid)
@@ -196,7 +196,8 @@ async def close_emby(_, call):
     first = await bot.get_chat(b)
     async with get_user_lock(b):
         e = sql_get_emby_by_tg(b)
-        if not e or not e.embyid or call.data != f"kkdel-{kk_target(b, e.embyid)}":
+        if (not e or not e.embyid or call.data != f"kkdel-{kk_target(b, e.embyid)}"
+                or not sql_matches_media_account(e)):
             return await editMessage(call, '⚠️ 账户已变化，请重新查询。')
         deleted = await emby.emby_del(emby_id=e.embyid)
         if deleted:

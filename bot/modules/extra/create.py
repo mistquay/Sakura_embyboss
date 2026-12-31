@@ -11,7 +11,8 @@ from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.fix_bottons import uinfo_ikb, uinfo_delete_confirm_ikb, close_it_ikb
 from bot.func_helper.msg_utils import sendMessage, editMessage, sendPhoto, callAnswer
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_account_exact, sql_get_emby_by_tg, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import (sql_get_emby, sql_get_account_exact, sql_get_emby_by_tg, sql_update_emby, Emby,
+                                     sql_matches_media_account)
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2, sql_add_emby2, sql_update_emby2
 from bot.sql_helper.sql_emby2 import Emby2
 
@@ -101,7 +102,7 @@ async def urm_user(_, msg):
                                                 "🔔 **使用格式：**/urm [emby用户名]，此命令用于删除指定用户名的用户"),
                                     msg.delete())
     async with _locked_account(name=b) as e:
-        if not e:
+        if not e or not sql_matches_media_account(e):
             return await reply.edit(f"♻️ 没有检索到唯一的 {b} 账户，请确认重试或手动检查。")
         deleted = await emby.emby_del(emby_id=e.embyid)
         if deleted and not _clear_deleted_account(e):

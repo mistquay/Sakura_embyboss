@@ -61,6 +61,27 @@ def test_leave_notice_failure_does_not_cancel_existing_ban(leave):
     bot.bot.ban_chat_member.assert_awaited_once()
 
 
+@pytest.mark.parametrize("method", ["departure", "sync"])
+def test_group_cleanup_never_deletes_another_members_media(leave, sync, monkeypatch, method):
+    add_user(10, "shared", "b")
+    add_user(11, "shared", "a")
+    if method == "departure":
+        run(leave.leave_del_emby(None, departure()))
+        bot.bot.ban_chat_member.assert_awaited_once()
+        leave.tem_deluser.assert_not_called()
+    else:
+        async def members(chat_id):
+            yield NS(user=NS(id=11))
+
+        monkeypatch.setattr(bot.bot, "get_chat_members", members, raising=False)
+        monkeypatch.setattr(bot.bot, "get_chat_member", AsyncMock(return_value=NS(status=Status.LEFT)))
+        sync.tem_deluser = Mock()
+        run(sync.sync_emby_group(None, command("syncgroupm")))
+        sync.tem_deluser.assert_not_called()
+    leave.emby.emby_del.assert_not_awaited()
+    assert get_user(11).embyid == get_user(10).embyid == "shared"
+
+
 @pytest.mark.parametrize("status", [Status.MEMBER, Status.RESTRICTED, ConnectionError, Status.LEFT,
                                     Status.BANNED, UserNotParticipant])
 def test_group_sync_checks_members_omitted_from_list(sync, monkeypatch, status):

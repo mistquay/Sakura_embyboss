@@ -6,7 +6,8 @@ from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import deleteMessage, editMessage, sendMessage
 from bot.func_helper.utils import tem_deluser
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, Emby, sql_delete_emby_by_tg
+from bot.sql_helper.sql_emby import (sql_get_emby, sql_get_emby_by_tg, sql_update_emby, Emby, sql_delete_emby_by_tg,
+                                     sql_matches_media_account)
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2_by_name
 
 
@@ -34,7 +35,7 @@ async def rmemby_user(_, msg):
     first = await bot.get_chat(e.tg)
     async with get_user_lock(e.tg):
         current = sql_get_emby_by_tg(e.tg)
-        if not current or current.embyid != e.embyid:
+        if not current or current.embyid != e.embyid or not sql_matches_media_account(current):
             return await reply.edit("⚠️ 账户状态变化或查询失败，请重新确认。")
         if not await emby.emby_del(emby_id=e.embyid):
             return await reply.edit("⚠️ 媒体服删除未完成，请核对账号。")

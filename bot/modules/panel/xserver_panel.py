@@ -621,7 +621,7 @@ async def xs_del_confirm(_, call):
     sid = _dec(call.data.split(':')[2])
     tg = call.from_user.id
     async with get_user_lock(tg):
-        a = xacc_get(sid, tg)
+        a = xacc_get(sid, tg, unique=True)
         if not a or not a.embyid:
             return await callAnswer(call, '💦 账号已不存在', True)
         if not _account_prompt(call, a, consume=True):

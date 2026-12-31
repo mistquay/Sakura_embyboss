@@ -287,12 +287,20 @@ def xquota_pool_total(q, pool: str) -> int:
 
 # ---------------- account ----------------
 
-def xacc_get(server_id: str, tg: int, *, raise_on_error=False):
+def xacc_get(server_id: str, tg: int, *, raise_on_error=False, unique=False):
     with Session() as session:
         try:
-            return session.query(XserverAccount).filter(
+            account = session.query(XserverAccount).filter(
                 XserverAccount.server_id == server_id,
                 XserverAccount.tg == tg).first()
+            if unique and account and account.embyid:
+                other = session.query(XserverAccount.tg).filter(
+                    XserverAccount.server_id == server_id, XserverAccount.embyid == account.embyid,
+                    XserverAccount.tg != tg).first()
+                if other:
+                    LOGGER.warning("体验服账号重复绑定，跳过远端操作")
+                    return None
+            return account
         except Exception as e:
             if raise_on_error:
                 raise

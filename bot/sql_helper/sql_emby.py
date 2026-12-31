@@ -295,6 +295,12 @@ def sql_get_account_exact(*, embyid=None, name=None):
         return None
 
 
+def sql_matches_media_account(account):
+    """对单个账号执行远端操作前，确保媒体 ID 只归属于目标记录。"""
+    current = sql_get_account_exact(embyid=account.embyid)
+    return current is not None and getattr(current, "tg", None) == getattr(account, "tg", None)
+
+
 def sql_get_emby_by_embyid(embyid):
     """只按 embyid 精确查一条 emby 记录。"""
     if not embyid:

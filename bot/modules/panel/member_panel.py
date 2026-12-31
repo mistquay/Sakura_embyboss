@@ -31,7 +31,8 @@ from bot.modules.commands.partition_code import _redeem_partition_code
 from bot.modules.commands.exchange import rgs_code
 from bot.modules.commands.xserver_code import xs_redeem_code
 from bot.sql_helper.sql_code import sql_count_c_code
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, sql_exchange_level, Emby
+from bot.sql_helper.sql_emby import (sql_get_emby, sql_get_emby_by_tg, sql_update_emby, sql_exchange_level,
+                                     sql_matches_media_account, Emby)
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2
 
 # 自助删号只对验证时展示的账号和消息生效。
@@ -434,6 +435,8 @@ async def del_emby(_, call):
             return await callAnswer(call, '未查询到账户，不许乱点！💢', True)
         if verified != (call.message.id, e.embyid):
             return await callAnswer(call, '⚠️ 安全码验证已过期，请重新点「删除账号」验证', True)
+        if not sql_matches_media_account(e):
+            return await callAnswer(call, '⚠️ 账户绑定未能确认，请联系管理员核对。', True)
         if await callAnswer(call, "🎯 get，正在删除ing。。。") is False:
             return
         deleted = await emby.emby_del(emby_id=e.embyid)

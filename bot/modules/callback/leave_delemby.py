@@ -5,7 +5,7 @@ from pyrogram.types import ChatMemberUpdated
 from bot import bot, group, LOGGER, _open
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.utils import tem_deluser
-from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg, sql_matches_media_account
 from bot.func_helper.emby import emby
 
 
@@ -27,9 +27,11 @@ async def leave_del_emby(_, event: ChatMemberUpdated):
             current = sql_get_emby_by_tg(user_id, raise_on_error=True)
             if not current or not current.embyid:
                 return
-            deleted = await emby.emby_del(emby_id=current.embyid) and sql_update_emby(
-                (Emby.tg == user_id) & (Emby.embyid == current.embyid),
-                embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
+            deleted = False
+            if sql_matches_media_account(current) and await emby.emby_del(emby_id=current.embyid):
+                deleted = sql_update_emby(
+                    (Emby.tg == user_id) & (Emby.embyid == current.embyid),
+                    embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
             if deleted:
                 tem_deluser()
     except Exception as exc:

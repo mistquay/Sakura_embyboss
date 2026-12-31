@@ -27,7 +27,8 @@ from bot import bot, prefixes, bot_photo, LOGGER, owners, group
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.utils import tem_deluser, split_long_message
-from bot.sql_helper.sql_emby import get_all_emby, emby_has_account, Emby, sql_get_emby, sql_update_embys, sql_delete_emby, sql_update_emby, sql_get_emby_by_tg
+from bot.sql_helper.sql_emby import (get_all_emby, emby_has_account, Emby, sql_get_emby, sql_update_embys,
+                                     sql_delete_emby, sql_update_emby, sql_get_emby_by_tg, sql_media_bindings)
 from bot.func_helper.msg_utils import deleteMessage, sendMessage, sendPhoto
 from bot.sql_helper.sql_emby2 import sql_get_emby2
 from bot.sql_helper.sql_favorites import sql_update_favorites, EmbyFavorites
@@ -52,11 +53,16 @@ async def sync_emby_group(_, msg):
         if not r:
             return await send.edit("⚡群组同步任务\n\n结束！搞毛，没有人。")
         a = b = skipped = 0
+        bindings = sql_media_bindings()
         text = ''
         start = time.perf_counter()
         for i in r:
             b += 1
             if i.tg in members or not i.embyid:
+                continue
+            binding = bindings.get(i.embyid)
+            if not binding or binding.tg != i.tg:
+                skipped += 1
                 continue
             # Telegram 成员枚举可能不完整，缺席的账号需单独确认。
             try:

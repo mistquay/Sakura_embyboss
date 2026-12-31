@@ -55,6 +55,15 @@ def test_explicit_renew_matches_entire_name_not_numeric_prefix(renew):
     assert get_user(11).ex == renew.ex + timedelta(days=7)
 
 
+def test_manual_reduction_never_disables_shared_account(renew):
+    add_user(10, "shared", "b", renew.ex)
+    add_user(11, "shared", "a", renew.ex)
+    renew.msg.command = ["renew", "-20"]
+    run(renew.mod.renew_user(None, renew.msg))
+    renew.mod.emby.emby_change_policy.assert_not_awaited()
+    assert get_user(10).ex == renew.ex
+
+
 @pytest.mark.parametrize("failure", ["media", "db", "replaced"])
 def test_failed_adjustment_does_not_claim_success(renew, failure):
     add_user(10, "m10", "b", renew.ex)
