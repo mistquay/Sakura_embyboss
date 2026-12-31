@@ -21,7 +21,7 @@ from bot.func_helper.register_queue import get_register_queue_manager, RegisterJ
 from bot.payments.fulfill import awaiting_register_order, paid_register_days
 from bot.payments.service import buy_visible
 from bot.func_helper.filters import user_in_group_on_filter
-from bot.func_helper.utils import members_info, cr_link_one, judge_admins, tem_deluser, pwd_create
+from bot.func_helper.utils import members_info, cr_link_one, judge_admins, tem_deluser, pwd_create, recheck_failed_unfreeze
 from bot.func_helper.fix_bottons import members_ikb, back_members_ikb, del_me_ikb, re_delme_ikb, \
     re_reset_ikb, re_changetg_ikb, emby_block_ikb, user_emby_block_ikb, user_emby_unblock_ikb, re_exchange_b_ikb, \
     store_ikb, re_bindtg_ikb, close_it_ikb, store_query_page, re_born_ikb, send_changetg_ikb, favorites_page_ikb
@@ -702,8 +702,9 @@ async def do_store_reborn(_, call):
                 elif not await emby.emby_change_policy(emby_id=e.embyid):
                     error = '⚠️ 暂时无法恢复播放，未扣积分，请稍后重试。'
                 elif not sql_exchange_level(e.tg, e.embyid, 'c', 'b', _open.exchange_cost):
+                    await recheck_failed_unfreeze(current, emby)
                     error = '⚠️ 账户状态未能同步，请联系管理员核对。'
-                    LOGGER.error(f'【兑换解封】媒体服已恢复，写库未确认 tg={e.tg}')
+                    LOGGER.error(f'【兑换解封】写库未确认 tg={e.tg}')
                 else:
                     error = None
             if error:

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import event
 
-from bot.sql_helper import Session, engine
+from bot.sql_helper import Session, engine, sql_emby2  # noqa: F401  复核账号需要同时检查未绑定表
 from bot.sql_helper.sql_code import Code
 from bot.sql_helper.sql_emby import Emby, sql_update_emby
 from conftest import add_user, get_user, run
@@ -74,6 +74,39 @@ def test_reborn_checks_confirmation_binding_and_policy(store, mode):
     assert (user.iv, user.lv) == ((50, "b") if mode == "ok" else (150, "c"))
     if mode in ("cancel", "replaced"):
         mp.emby.emby_change_policy.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", ["spent", "replaced", "committed", "ambiguous"])
+def test_reborn_rechecks_failed_debit_before_restoring_freeze(store, change, monkeypatch):
+    mp = store.mp
+    assert sql_update_emby(Emby.tg == 10, lv="c")
+    mp.callListen = AsyncMock(return_value=NS(text="/ok", delete=AsyncMock()))
+    policies = []
+
+    async def restore(emby_id, disable=False):
+        policies.append((emby_id, disable))
+        if not disable and change == "ambiguous":
+            add_user(11, "m10", "a")
+        if not disable and change in ("spent", "ambiguous"):
+            assert sql_update_emby(Emby.tg == 10, iv=5)
+        if not disable and change == "replaced":
+            assert sql_update_emby(Emby.tg == 10, embyid="next")
+        return True
+
+    if change == "committed":
+        debit = mp.sql_exchange_level
+
+        def lost_reply(*args):
+            assert debit(*args)
+            return False
+
+        monkeypatch.setattr(mp, "sql_exchange_level", lost_reply)
+    mp.emby.emby_change_policy.side_effect = restore
+    run(mp.do_store_reborn(None, store.call))
+    assert policies == [("m10", False)] + ([("m10", True)] if change == "spent" else [])
+    user = get_user(10)
+    assert (user.lv, user.iv) == {"spent": ("c", 5), "ambiguous": ("c", 5), "replaced": ("c", 150),
+                                  "committed": ("b", 50)}[change]
 
 
 def test_concurrent_whitelist_exchange_notifies_once(store):

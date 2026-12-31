@@ -2,12 +2,25 @@ import re
 
 import pytz
 
-from bot import bot, _open, save_config, owners, admins, bot_name, ranks, schedall, group, config
+from bot import bot, _open, save_config, owners, admins, bot_name, ranks, schedall, group, config, LOGGER
 from bot.sql_helper.sql_code import sql_add_code
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_get_account_exact
 from cacheout import Cache
 
 cache = Cache()
+
+
+async def recheck_failed_unfreeze(account, media):
+    """调用方持有用户锁。扣款失败后，只撤销当前账号未入账的解封。"""
+    # 写库回包丢失时等事务决定后再查，不能误封已成功续期或换绑的用户。
+    row = sql_get_emby_by_tg(account.tg, for_update=True)
+    if (not row or row.lv != 'c' or row.embyid != account.embyid or row.ex != account.ex):
+        return
+    unique = sql_get_account_exact(embyid=row.embyid)
+    if getattr(unique, 'tg', None) != row.tg or unique.lv != 'c':
+        return
+    if not await media.emby_change_policy(emby_id=row.embyid, disable=True):
+        LOGGER.error(f"解封未入账，恢复禁用失败 tg={row.tg}")
 
 
 def judge_admins(uid):

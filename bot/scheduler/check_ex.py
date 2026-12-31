@@ -9,7 +9,7 @@ from asyncio import sleep
 from bot import bot, group, LOGGER, _open, config
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
-from bot.func_helper.utils import tem_deluser
+from bot.func_helper.utils import tem_deluser, recheck_failed_unfreeze
 from bot.sql_helper.sql_emby import (Emby, get_all_emby, sql_get_emby_by_tg, sql_update_emby,
                                      sql_spend_renewal_credit, sql_media_bindings)
 from bot.sql_helper.sql_emby2 import get_all_emby2, Emby2, sql_update_emby2
@@ -80,6 +80,7 @@ async def _check_frozen(c, ext, match):
                        f'在当前时间自动续期30天\n📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
                 LOGGER.info(text)
             else:
+                await recheck_failed_unfreeze(c, emby)
                 text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 数据库写入失败，请联系管理'
                 LOGGER.warning(text)
         else:
@@ -94,7 +95,8 @@ async def _check_frozen(c, ext, match):
                 text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n在当前时间自动续期30天\n📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
                 LOGGER.info(text)
             else:
-                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 已禁用，数据库写入失败，请联系管理'
+                await recheck_failed_unfreeze(c, emby)
+                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 数据库写入失败，请联系管理'
                 LOGGER.warning(text)
         else:
             text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) embyapi操作失败，请联系管理'

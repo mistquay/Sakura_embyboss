@@ -364,6 +364,28 @@ def test_expiry_local_write_failure_never_releases_slot(expiry, jobs, monkeypatc
 
 
 @pytest.mark.parametrize("balance", ["iv", "us"])
+def test_frozen_auto_renew_stays_disabled_when_credit_was_spent(expiry, jobs, monkeypatch, balance):
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(10, "m10", "c", datetime.now() - timedelta(days=1))
+    assert sql_update_emby(Emby.tg == 10, **{balance: 50})
+    monkeypatch.setattr(bot._open, "exchange", True)
+    monkeypatch.setattr(bot._open, "exchange_cost", 30, raising=False)
+    policies = []
+
+    async def adjust(emby_id, disable):
+        policies.append((emby_id, disable))
+        if not disable:
+            assert sql_update_emby(Emby.tg == 10, **{balance: 5})
+        return True
+
+    jobs.media.emby_change_policy.side_effect = adjust
+    run(expiry.check_expired())
+    row = get_user(10)
+    assert row.lv == "c" and getattr(row, balance) == 5
+    assert policies == [("m10", False), ("m10", True)]
+
+
+@pytest.mark.parametrize("balance", ["iv", "us"])
 def test_frozen_auto_renew_preserves_concurrent_credit(expiry, jobs, monkeypatch, balance):
     from bot.sql_helper.sql_emby import Emby, sql_update_emby
     add_user(10, "m10", "c", datetime.now() - timedelta(days=1))
