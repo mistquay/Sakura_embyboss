@@ -18,6 +18,7 @@ from alembic import command  # noqa: E402
 from alembic.autogenerate import compare_metadata  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from alembic.migration import MigrationContext  # noqa: E402
+from alembic.script import ScriptDirectory  # noqa: E402
 from sqlalchemy import inspect, text  # noqa: E402
 
 from bot.sql_helper import DATABASE_URL, Base, engine  # noqa: E402
@@ -52,6 +53,15 @@ def pay_diffs() -> list:
     return keep
 
 
+def check_head(cfg: Config) -> None:
+    expected = ScriptDirectory.from_config(cfg).get_current_head()
+    assert expected and current_revision() == expected, current_revision()
+    assert {"pay_product", "pay_order"} <= tables(), tables()
+    cols = {c["name"] for c in inspect(engine).get_columns("pay_order")}
+    assert {"server_id", "notice_code", "refunded_at", "goods_no", "pay_channel", "crypto_amount",
+            "crypto_address", "crypto_tx_hash"} <= cols, cols
+
+
 def main() -> int:
     with engine.connect() as conn:
         version = conn.execute(text("SELECT VERSION()")).scalar()
@@ -60,8 +70,7 @@ def main() -> int:
     cfg = alembic_config()
 
     command.upgrade(cfg, "head")
-    assert current_revision() == "20261211_06", current_revision()
-    assert {"pay_product", "pay_order"} <= tables(), tables()
+    check_head(cfg)
     with engine.connect() as conn:
         create = conn.execute(text("SHOW CREATE TABLE pay_order")).fetchone()[1]
     assert "utf8mb4" in create and "decimal(10,2)" in create.lower(), create
@@ -74,7 +83,7 @@ def main() -> int:
     assert "server_id" not in cols and {"pay_product", "pay_order"} <= tables(), cols
     print("downgrade to 20261210_05: OK, server_id dropped, pay tables kept")
     command.upgrade(cfg, "head")
-    assert "server_id" in {c["name"] for c in inspect(engine).get_columns("pay_order")}
+    check_head(cfg)
 
     command.downgrade(cfg, "20260830_04")
     assert current_revision() == "20260830_04", current_revision()
@@ -82,8 +91,7 @@ def main() -> int:
     print("downgrade to 20260830_04: OK, pay tables dropped")
 
     command.upgrade(cfg, "head")
-    assert current_revision() == "20261211_06"
-    assert {"pay_product", "pay_order"} <= tables()
+    check_head(cfg)
     print("re-upgrade head: OK")
     return 1 if diffs else 0
 
