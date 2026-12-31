@@ -1,5 +1,5 @@
 from bot import LOGGER
-from bot.sql_helper.sql_favorites import sql_add_favorites, sql_clear_favorites
+from bot.sql_helper.sql_favorites import sql_replace_favorites
 from bot.sql_helper.sql_emby import get_all_emby, emby_has_account
 from bot.func_helper.emby import emby
 
@@ -19,28 +19,25 @@ async def sync_favorites():
         for user in users:
             # 获取用户的收藏列表
             favorites = await emby.get_favorite_items(emby_id=user.embyid)
-            if not favorites:
+            items = favorites.get("Items") if isinstance(favorites, dict) else None
+            if not isinstance(items, list):
                 continue
-            #  清除数据库中该用户的收藏记录
-            sql_clear_favorites(user.name)
-            # 遍历收藏项目并添加到数据库
-            for item in favorites.get("Items", []):
-                item_id = item.get("Id")
-                if not item_id:
-                    continue
-
-                # 获取项目名称
-                item_name = item.get("Name", "")
+            if favorites.get("TotalRecordCount", len(items)) != len(items):
+                LOGGER.warning("收藏列表不完整，保留原记录")
+                continue
+            snapshot = {}
+            for item in items:
+                item_id = item.get("Id") if isinstance(item, dict) else None
+                if not isinstance(item_id, str) or not item_id:
+                    break
+                item_name = item.get("Name")
                 if not item_name:
                     item_name = await emby.item_id_name(emby_id=user.embyid, item_id=item_id) or "未知"
-
-                # 添加到数据库
-                sql_add_favorites(
-                    embyid=user.embyid,
-                    embyname=user.name,
-                    item_id=item_id,
-                    item_name=item_name,
-                )
+                snapshot[item_id] = item_name
+            if len(snapshot) != len(items):
+                LOGGER.warning("收藏条目缺失或重复，保留原记录")
+                continue
+            sql_replace_favorites(user.embyid, user.name, snapshot)
 
         LOGGER.info("Emby收藏记录同步完成")
 

@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Request
 from bot.sql_helper.sql_favorites import sql_add_favorites
-from bot.sql_helper.sql_emby import Emby
-from bot.sql_helper import Session
+from bot.sql_helper.sql_emby import sql_get_emby_by_embyid
 from bot import LOGGER, bot
 import json
 
@@ -54,7 +53,9 @@ async def handle_favorite_webhook(request: Request):
         item_name = item_data.get("Name", "")
         
         # 检查收藏状态
-        is_favorite = item_data.get("UserData", {}).get("IsFavorite", False)
+        is_favorite = (item_data.get("UserData") or {}).get("IsFavorite")
+        if not embyid or not item_id or not isinstance(is_favorite, bool):
+            return {"status": "error", "message": "Incomplete favorite event"}
         
         # 构建返回数据
         response_data = {
@@ -83,23 +84,14 @@ async def handle_favorite_webhook(request: Request):
             action = "收藏" if is_favorite else "取消收藏"
             LOGGER.info(f"用户 {embyname} {action}了项目 {item_name}")
             
-            # 创建新的session来查询用户
-            session = Session()
-            try:
-                user = session.query(Emby).filter(
-                    Emby.name == embyname
-                ).first()
-                
-                if user and user.tg:
-                    # 发送Telegram通知
-                    await send_favorite_notification(
-                        tg_id=user.tg,
-                        embyname=embyname,
-                        item_name=item_name,
-                        is_favorite=is_favorite
-                    )
-            finally:
-                session.close()  # 确保session被关闭
+            user = sql_get_emby_by_embyid(embyid)
+            if user and user.tg:
+                await send_favorite_notification(
+                    tg_id=user.tg,
+                    embyname=embyname,
+                    item_name=item_name,
+                    is_favorite=is_favorite
+                )
         else:
             LOGGER.error(f"操作收藏记录失败")
             
