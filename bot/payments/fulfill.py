@@ -33,7 +33,7 @@ from bot.payments.base import log_safe
 from bot.sql_helper import Session
 from bot.sql_helper import sql_pay_order
 from bot.sql_helper.sql_emby import Emby
-from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, ACTION_WHITELIST, ACTION_XS_REGISTER,
+from bot.sql_helper.sql_pay import (ACTION_REGISTER, ACTION_RENEW, ACTION_RESTORE, ACTION_WHITELIST, ACTION_XS_REGISTER,
                                     ACTION_XS_RENEW, KIND_ANY, KIND_WHITELIST, STATUS_FULFILLED, STATUS_PAID, PayOrder,
                                     days_text, term_text)
 from bot.sql_helper.sql_pay_order import (MANUAL_ALREADY_WL, MANUAL_DISABLED, MANUAL_HAS_ACCOUNT, MANUAL_NO_ACCOUNT,
@@ -99,8 +99,8 @@ def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[
                 session.rollback()
                 return "no_account", None, None
             now = datetime.now()
-            if order.fulfill_note:
-                if (not order.fulfill_note.startswith(_restore_marker(user.embyid))
+            if order.action == ACTION_RESTORE or order.fulfill_note:
+                if (not (order.fulfill_note or "").startswith(_restore_marker(user.embyid))
                         or user.lv not in ("a", "b") or not user.ex or user.ex <= now):
                     order.manual_reason = sql_pay_order.MANUAL_RESTORE
                     session.commit()
@@ -109,8 +109,8 @@ def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[
             outcome = apply_renew(user, order.days, now, permanent=order.days is None)
             note = f"renew ex {outcome.ex_old} -> {outcome.ex_new} lv {outcome.lv_before} -> {outcome.lv_after}"
             if outcome.restore_policy:
-                # 通用商品已有账号时实际开通的是续期，重启后不能再走注册入口。
-                order.action = ACTION_RENEW
+                # 和加时同事务。回退旧版后，对账和人工重试均不能再按注册或续期交付。
+                order.action = ACTION_RESTORE
                 order.fulfill_note = _restore_marker(user.embyid) + note
                 session.commit()
                 return "restore", outcome, user.embyid
@@ -135,7 +135,10 @@ def _finish_restore(out_trade_no: str, embyid: str) -> str:
                 or not (order.fulfill_note or "").startswith(marker)):
             return "skipped"
         note = order.fulfill_note[len(marker):]
-        return "done" if sql_pay_order.mark_fulfilled_in_session(session, out_trade_no, note) else "skipped"
+        if not sql_pay_order.mark_fulfilled_in_session(session, out_trade_no, note):
+            return "skipped"
+        order.action = ACTION_RENEW
+        return "done"
 
 
 def renew_done_text(order: PayOrder, outcome: RenewOutcome) -> str:
@@ -276,7 +279,7 @@ async def fulfill_register(order: PayOrder) -> str:
 
 
 async def fulfill_order(order: PayOrder) -> str:
-    if order.action == ACTION_RENEW:
+    if order.action in (ACTION_RENEW, ACTION_RESTORE):
         return await fulfill_renew(order)
     if order.action == ACTION_REGISTER:
         return await fulfill_register(order)

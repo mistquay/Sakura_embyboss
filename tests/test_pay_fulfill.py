@@ -209,18 +209,35 @@ def test_paid_renew_retries_only_policy_after_restart(db, pay, gateway, fulfille
         order = paid_order(db, gateway, 305, "renew", embyid="m305", lv="b",
                            ex=datetime.now() - timedelta(days=1))
     assert order.status == "paid"
+    # 5cea5aa 对账、人工重试均按 action 分派，renew 会再次加时，register 也可能改为续期。
+    assert order.action == "restore"
     before = get_user(305).ex
     assert before > datetime.now() + timedelta(days=29)
     assert not group_messages and not any("续期成功" in text for _, text, _ in messages)
     # 只依赖已持久化的状态，模拟重启后对账，之后再收到重复回调。
     stats = run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=3)))
     assert stats.fulfill_ok == 1 and fulfiller == ["m305"]
-    assert db.order.get_order(order.out_trade_no).status == "fulfilled"
+    completed = db.order.get_order(order.out_trade_no)
+    assert (completed.status, completed.action) == ("fulfilled", "renew")
     assert run(service.handle_paid(order.out_trade_no, "T1", "10.00", "alipay", {}, service.SOURCE_NOTIFY)) \
         == service.RESULT_DUPLICATE
     assert get_user(305).ex == before
     assert len(group_messages) == 1
     assert sum("续期成功" in text for _, text, _ in messages) == 1
+
+
+def test_restore_action_without_note_never_adds_time(db, pay, gateway, fulfiller, monkeypatch):
+    from unittest.mock import AsyncMock
+    with monkeypatch.context() as patch:
+        patch.setattr(fulfill, "_emby_enabler", AsyncMock(return_value=False))
+        order = paid_order(db, gateway, 307, "renew", embyid="m307", lv="b",
+                           ex=datetime.now() - timedelta(days=1))
+    before = get_user(307).ex
+    from bot.sql_helper import Session
+    with Session.begin() as session:
+        session.get(db.pay.PayOrder, order.out_trade_no).fulfill_note = None
+    assert run(service.retry_fulfill(order.out_trade_no)) == ("ok", service.FULFILL_MANUAL)
+    assert not fulfiller and get_user(307).ex == before
 
 
 @pytest.mark.parametrize("change", [dict(lv="c"), dict(embyid="new-account")])

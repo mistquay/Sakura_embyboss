@@ -36,12 +36,13 @@ XS_DEFAULT_DESCRIPTION = "到期自动删除；主服被封或删号时体验号
 # 订单的开通动作（下单时按用户有没有账号确定）
 ACTION_REGISTER = "register"
 ACTION_RENEW = "renew"
+ACTION_RESTORE = "restore"  # 已加时，仅需恢复媒体服策略。旧版会跳过未知动作。
 ACTION_XS_REGISTER = "xs_register"  # 发放体验服开号资格
 ACTION_XS_RENEW = "xs_renew"        # 体验服续期
 ACTION_WHITELIST = "whitelist"      # 已有账号升白名单（没号的白名单订单动作是 register，开号时一并升白名单）
-ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW, ACTION_XS_REGISTER, ACTION_XS_RENEW, ACTION_WHITELIST)
+ORDER_ACTIONS = (ACTION_REGISTER, ACTION_RENEW, ACTION_XS_REGISTER, ACTION_XS_RENEW, ACTION_WHITELIST, ACTION_RESTORE)
 ACTION_NAMES = {ACTION_REGISTER: "注册", ACTION_RENEW: "续期", ACTION_XS_REGISTER: "体验服开号资格",
-                ACTION_XS_RENEW: "体验服续期", ACTION_WHITELIST: "升白名单"}
+                ACTION_XS_RENEW: "体验服续期", ACTION_WHITELIST: "升白名单", ACTION_RESTORE: "已续期，待恢复播放"}
 
 STATUS_PENDING = "pending"
 STATUS_PAID = "paid"
