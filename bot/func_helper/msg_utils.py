@@ -8,7 +8,7 @@ import asyncio
 from pathlib import Path
 from pyrogram import filters, enums
 from pyrogram.errors import (FloodWait, Forbidden, BadRequest, PeerIdInvalid,
-                             ListenerTimeout)
+                             ListenerStopped, ListenerTimeout)
 from pyrogram.types import CallbackQuery
 from bot import LOGGER, group, bot
 from typing import Optional
@@ -25,6 +25,16 @@ PHOTO_SEND_FALLBACK_ERROR_IDS = {
     "MEDIA_EMPTY",
     "FILE_REFERENCE_EXPIRED",
 }
+
+
+async def _retry_flood(request, *args, **kwargs):
+    """只重试触发限流的 API 调用，保留目的地和参数，不重复执行上层逻辑。"""
+    while True:
+        try:
+            return await request(*args, **kwargs)
+        except FloodWait as exc:
+            LOGGER.warning(str(exc))
+            await sleep(exc.value * 1.2)
 
 
 def _is_photo_send_error(error: Exception) -> bool:
@@ -46,9 +56,10 @@ async def _send_photo_payload(message, photo, caption=None, buttons=None, timer=
     if send is True:
         if chat_id is None:
             chat_id = group[0]
-        return await bot.send_photo(chat_id=chat_id, photo=photo, caption=caption, reply_markup=buttons)
+        return await _retry_flood(bot.send_photo, chat_id=chat_id, photo=photo, caption=caption, reply_markup=buttons)
 
-    sent = await message.reply_photo(photo=photo, caption=caption, disable_notification=True, reply_markup=buttons)
+    sent = await _retry_flood(message.reply_photo, photo=photo, caption=caption, disable_notification=True,
+                              reply_markup=buttons)
     if timer is not None:
         return await deleteMessage(sent, timer)
     return True
@@ -59,9 +70,9 @@ async def _send_photo_text_fallback(message, caption=None, buttons=None, timer=N
     if send is True:
         if chat_id is None:
             chat_id = group[0]
-        return await bot.send_message(chat_id=chat_id, text=text, reply_markup=buttons)
+        return await _retry_flood(bot.send_message, chat_id=chat_id, text=text, reply_markup=buttons)
 
-    sent = await bot.send_message(chat_id=message.chat.id, text=text, reply_markup=buttons)
+    sent = await _retry_flood(bot.send_message, chat_id=message.chat.id, text=text, reply_markup=buttons)
     if timer is not None:
         return await deleteMessage(sent, timer)
     return True
@@ -83,10 +94,6 @@ async def _send_local_photo_fallback(message, caption=None, buttons=None, timer=
             send,
             chat_id,
         )
-    except FloodWait as f:
-        LOGGER.warning(str(f))
-        await sleep(f.value * 1.2)
-        return await _send_local_photo_fallback(message, caption, buttons, timer, send, chat_id)
     except Exception as e:
         LOGGER.error(f"本地默认图片发送失败，已降级为文本消息: {e}")
         return await _send_photo_text_fallback(message, caption, buttons, timer, send, chat_id)
@@ -127,16 +134,14 @@ async def sendMessage(message, text: str, buttons=None, timer=None, send=False, 
         if send is True:
             if chat_id is None:
                 chat_id = group[0]
-            return await bot.send_message(chat_id=chat_id, text=text, reply_markup=buttons, parse_mode=parse_mode)
+            return await _retry_flood(bot.send_message, chat_id=chat_id, text=text, reply_markup=buttons,
+                                      parse_mode=parse_mode)
         # 禁用通知 disable_notification=True,
-        send = await message.reply(text=text, quote=True, disable_web_page_preview=True, reply_markup=buttons)
+        sent = await _retry_flood(message.reply, text=text, quote=True, disable_web_page_preview=True,
+                                  reply_markup=buttons)
         if timer is not None:
-            return await deleteMessage(send, timer)
+            return await deleteMessage(sent, timer)
         return True
-    except FloodWait as f:
-        LOGGER.warning(str(f))
-        await sleep(f.value * 1.2)
-        return await sendMessage(message, text, buttons, parse_mode=parse_mode)
     except Exception as e:
         LOGGER.error(str(e))
         return str(e)
@@ -153,14 +158,11 @@ async def editMessage(message, text: str, buttons=None, timer=None, parse_mode: 
     if isinstance(message, CallbackQuery):
         message = message.message
     try:
-        edt = await message.edit(text=text, disable_web_page_preview=True, reply_markup=buttons, parse_mode=parse_mode)
+        edt = await _retry_flood(message.edit, text=text, disable_web_page_preview=True,
+                                 reply_markup=buttons, parse_mode=parse_mode)
         if timer is not None:
             return await deleteMessage(edt, timer)
         return True
-    except FloodWait as f:
-        LOGGER.warning(str(f))
-        await sleep(f.value * 1.2)
-        return await editMessage(message, text, buttons, parse_mode=parse_mode)
     except BadRequest as e:
         if e.ID == 'BUTTON_URL_INVALID':
             # await editMessage(message, text='⚠️ 底部按钮设置失败。', buttons=back_start_ikb)
@@ -190,13 +192,9 @@ async def sendFile(message, file, file_name, caption=None, buttons=None):
     if isinstance(message, CallbackQuery):
         message = message.message
     try:
-        await message.reply_document(document=file, file_name=file_name, quote=False, caption=caption,
-                                     reply_markup=buttons)
+        await _retry_flood(message.reply_document, document=file, file_name=file_name, quote=False,
+                           caption=caption, reply_markup=buttons)
         return True
-    except FloodWait as f:
-        LOGGER.warning(str(f))
-        await sleep(f.value * 1.2)
-        return await sendFile(message, file, caption)
     except Exception as e:
         LOGGER.error(str(e))
         return str(e)
@@ -217,10 +215,6 @@ async def sendPhoto(message, photo, caption=None, buttons=None, timer=None, send
         message = message.message
     try:
         return await _send_photo_payload(message, photo, caption, buttons, timer, send, chat_id)
-    except FloodWait as f:
-        LOGGER.warning(str(f))
-        await sleep(f.value * 1.2)
-        return await sendPhoto(message, photo, caption, buttons, timer, send, chat_id)
     except BadRequest as e:
         if _is_photo_send_error(e):
             LOGGER.warning(f"图片发送失败，将尝试本地默认图片: {e}")
@@ -246,12 +240,8 @@ async def deleteMessage(message, timer=None):
         await asyncio.sleep(timer)
     if isinstance(message, CallbackQuery):
         try:
-            await message.message.delete()
+            await _retry_flood(message.message.delete)
             return await callAnswer(message, '✔️ Done!')  # 返回 True 表示删除成功
-        except FloodWait as f:
-            LOGGER.warning(str(f))
-            await asyncio.sleep(f.value * 1.2)
-            return await deleteMessage(message, timer)  # 重新调用自己的函数
         except Forbidden as e:
             await callAnswer(message, f'⚠️ 消息已过期，请重新 唤起面板\n/start', True)
         except BadRequest as e:
@@ -261,12 +251,8 @@ async def deleteMessage(message, timer=None):
             return str(e)  # 返回异常字符串表示删除出错
     else:
         try:
-            await message.delete()
+            await _retry_flood(message.delete)
             return True  # 返回 True 表示删除成功
-        except FloodWait as f:
-            LOGGER.warning(str(f))
-            await asyncio.sleep(f.value * 1.2)
-            return await deleteMessage(message, timer)  # 重新调用自己的函数
         except Forbidden as e:
             LOGGER.warning(e)
             await message.reply(f'⚠️ **错误！**检查群组 `{message.chat.id}` 权限 【删除消息】')
@@ -280,13 +266,8 @@ async def deleteMessage(message, timer=None):
 
 async def callAnswer(callbackquery: CallbackQuery, query, show_alert=False):
     try:
-        await callbackquery.answer(query, show_alert=show_alert)
+        await _retry_flood(callbackquery.answer, query, show_alert=show_alert)
         return True
-    except FloodWait as f:
-        LOGGER.warning(str(f))
-        await sleep(f.value * 1.2)
-        # 递归地调用自己的函数
-        return await callAnswer(callbackquery, query, show_alert)
     except BadRequest as e:
         # 判断异常的消息是否是 "Query_id_invalid"
         if e.ID == "QUERY_ID_INVALID":
@@ -303,6 +284,8 @@ async def callAnswer(callbackquery: CallbackQuery, query, show_alert=False):
 async def callListen(callbackquery, timer: int = 120, buttons=None):
     try:
         return await callbackquery.message.chat.listen(filters.text, timeout=timer)
+    except ListenerStopped:
+        return False
     except ListenerTimeout:
         await editMessage(callbackquery, '💦 __没有获取到您的输入__ **会话状态自动取消！**', buttons=buttons)
         return False
@@ -311,6 +294,8 @@ async def callListen(callbackquery, timer: int = 120, buttons=None):
 async def call_dice_listen(callbackquery, timer: int = 120, buttons=None):
     try:
         return await callbackquery.message.chat.listen(filters.dice, timeout=timer)
+    except ListenerStopped:
+        return False
     except ListenerTimeout:
         await editMessage(callbackquery, '💦 __没有获取到您的输入__ **会话状态自动取消！**', buttons=buttons)
         return False
@@ -330,6 +315,8 @@ async def ask_return(update, text, timer: int = 120, button=None):
         update = update.message
     try:
         return await update.chat.ask(text=text, timeout=timer)
+    except ListenerStopped:
+        return None
     except ListenerTimeout:
         await sendMessage(update, '💦 __没有获取到您的输入__ **会话状态自动取消！**', buttons=button)
         return None
