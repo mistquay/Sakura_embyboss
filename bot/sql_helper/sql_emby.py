@@ -358,8 +358,8 @@ def sql_update_emby(condition, **kwargs):
     """
     with Session() as session:
         try:
-            # 用filter来过滤，注意要加括号
-            emby = session.query(Emby).filter(condition).first()
+            # ORM 提交时只按主键写回；条件检查要和写入持有同一行锁。
+            emby = session.query(Emby).filter(condition).with_for_update().first()
             if emby is None:
                 return False
             # 然后用setattr方法来更新其他的字段，如果有就更新，如果没有就保持原样

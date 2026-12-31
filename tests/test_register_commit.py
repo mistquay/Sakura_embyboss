@@ -113,6 +113,42 @@ def test_registration_only_spends_the_reserved_days(queue, db, updated):
         queue.emby.emby_del.assert_not_awaited()
 
 
+@pytest.mark.parametrize("new_credit", [10, 55])
+def test_registration_waits_for_pending_credit_change(queue, db, new_credit):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from bot.sql_helper import engine
+    if engine.dialect.name != "mysql":
+        pytest.skip("需要真正的行锁")
+    add_user(310, us=30)
+    job = queue.RegisterJob(310, "new", "", False, 30, object())
+    started = Event()
+
+    def before_write(conn, cursor, statement, *args):
+        if "FOR UPDATE" in statement or statement.startswith("UPDATE emby "):
+            started.set()
+
+    with Session() as session, ThreadPoolExecutor(max_workers=1) as pool:
+        session.query(db.emby.Emby).filter_by(tg=310).update({"us": new_credit})
+        event.listen(engine, "before_cursor_execute", before_write)
+        try:
+            future = pool.submit(run, queue.RegisterQueueManager()._process_job(job))
+            try:
+                assert started.wait(timeout=5)
+            finally:
+                session.commit()
+            future.result(timeout=8)
+        finally:
+            event.remove(engine, "before_cursor_execute", before_write)
+    user = get_user(310)
+    if new_credit < 30:
+        assert not user.embyid and user.us == new_credit
+        queue.emby.emby_del.assert_awaited_once_with(emby_id="created")
+    else:
+        assert user.embyid == "created" and user.us == new_credit - 30
+        queue.emby.emby_del.assert_not_awaited()
+
+
 def test_lost_error_notice_does_not_leave_next_job_stuck(queue):
     import asyncio
 

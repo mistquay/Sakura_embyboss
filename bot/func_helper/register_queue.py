@@ -146,8 +146,9 @@ class RegisterQueueManager:
                 match = (Emby.tg == job.user_id) & (Emby.embyid == refreshed.embyid)
                 credit = {}
                 if uses_credit:
-                    match &= Emby.us == refreshed.us
-                    credit["us"] = refreshed.us - job.days
+                    # 管理员调额可以在另一个线程提交。按锁定后的可用天数扣除本次资格。
+                    match &= Emby.us >= job.days
+                    credit["us"] = Emby.us - job.days
                 updated = sql_update_emby(
                     match,
                     embyid=eid,

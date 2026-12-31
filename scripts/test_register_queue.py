@@ -84,6 +84,8 @@ class RegisterQueueTests(unittest.IsolatedAsyncioTestCase):
             if user is None:
                 return False
             for key, value in kwargs.items():
+                if key == "us" and hasattr(value, "right"):
+                    value = user.us - value.right.value
                 setattr(user, key, value)
             return True
 
