@@ -33,7 +33,11 @@ async def check_partition_access():
     processed_ids: List[int] = []
 
     for tg_id, grants in by_user.items():
-        emby_row = sql_get_emby_by_tg(tg_id)
+        try:
+            emby_row = sql_get_emby_by_tg(tg_id, raise_on_error=True)
+        except Exception as exc:
+            LOGGER.warning(f"分区到期查询账号失败，保留待重试：{type(exc).__name__}")
+            break
         if not emby_row or not emby_row.embyid:
             processed_ids.extend([g.id for g in grants])
             continue
@@ -51,8 +55,9 @@ async def check_partition_access():
 
         # 只隐藏那些不再被其它分区授权覆盖的库
         hide_targets = [lib for lib in revoke_libs if lib not in keep_libs]
-        if hide_targets:
-            await emby.hide_folders_by_names(emby_row.embyid, hide_targets)
+        if hide_targets and not await emby.hide_folders_by_names(emby_row.embyid, hide_targets):
+            LOGGER.warning(f"分区到期隐藏失败，保留待重试 tg={tg_id}")
+            continue
 
         expired_parts = sorted({g.partition for g in grants})
         expired_parts_text = "、".join(expired_parts)

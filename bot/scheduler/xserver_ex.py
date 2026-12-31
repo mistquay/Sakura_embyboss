@@ -80,7 +80,11 @@ async def _cascade_pass(servers):
                 continue  # 未开号的资格行
             if (a.pool or POOL_MAIN) != POOL_MAIN:
                 continue  # open 池体验用户与主服无关
-            main = sql_get_emby_by_tg(a.tg)
+            try:
+                main = sql_get_emby_by_tg(a.tg, raise_on_error=True)
+            except Exception as exc:
+                LOGGER.warning(f'【xserver主服级联】查询主服失败，跳过本轮级联：{type(exc).__name__}')
+                return
             if main is None or not main.embyid:
                 await _purge(svc, xc, a, '主服账号清理后同步删除',
                              f'🧪 你的主服账号已被删除/清理，{xc.name} 体验账号 '

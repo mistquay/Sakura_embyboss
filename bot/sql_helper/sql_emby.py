@@ -168,7 +168,7 @@ def sql_update_embys(some_list: list, method=None):
                 return False
 
 
-def sql_get_emby(tg):
+def sql_get_emby(tg, *, raise_on_error=False):
     """
     查询一条emby记录，可以根据tg, embyid或者name来查询
     """
@@ -177,7 +177,9 @@ def sql_get_emby(tg):
             # 使用or_方法来表示或者的逻辑，如果有tg就用tg，如果有embyid就用embyid，如果有name就用name，如果都没有就返回None
             emby = session.query(Emby).filter(or_(Emby.tg == tg, Emby.name == tg, Emby.embyid == tg)).first()
             return emby
-        except:
+        except Exception:
+            if raise_on_error:
+                raise
             return None
 
 
@@ -192,7 +194,7 @@ def sql_get_emby_by_embyid(embyid):
             return None
 
 
-def sql_get_emby_by_tg(tg):
+def sql_get_emby_by_tg(tg, *, raise_on_error=False):
     """
     只按 TG 主键查一条 emby 记录。sql_get_emby 会同时匹配 name / embyid（MySQL 里字符串列和整数比较还会转成数字比），
     可能拿到别人的行；删号等只该操作点击者本人账户的地方用这个。
@@ -201,6 +203,8 @@ def sql_get_emby_by_tg(tg):
         try:
             return session.get(Emby, int(tg))
         except Exception:
+            if raise_on_error:
+                raise
             return None
 
 

@@ -30,7 +30,7 @@ def sql_add_emby2(embyid, name, cr, ex, pwd='5210', pwd2='1234', lv='b', expired
             pass
 
 
-def sql_get_emby2(name):
+def sql_get_emby2(name, *, raise_on_error=False):
     """
     查询一条emby记录，可以根据, embyid或者name来查询
     """
@@ -39,7 +39,9 @@ def sql_get_emby2(name):
             # 使用or_方法来表示或者的逻辑，如果有tg就用tg，如果有embyid就用embyid，如果有name就用name，如果都没有就返回None
             emby = session.query(Emby2).filter(or_(Emby2.name == name, Emby2.embyid == name)).first()
             return emby
-        except:
+        except Exception:
+            if raise_on_error:
+                raise
             return None
 
 

@@ -119,16 +119,19 @@ async def sync_emby_unbound(_, msg):
                 if v['Policy'] and not bool(v['Policy']['IsAdministrator']):
                     embyid = v['Id']
                     # 查询无异常，并且无sql记录
-                    e = sql_get_emby(embyid)
-                    if e is None:
-                        e1 = sql_get_emby2(name=embyid)
-                        if e1 is None:
-                            a += 1
-                            if confirm_delete:
-                                await emby.emby_del(emby_id=embyid)
-                                text += f"🎯 #{v['Name']} 未绑定bot，删除\n"
-                            else:
-                                text += f"🎯 #{v['Name']} 未绑定bot\n"
+                    try:
+                        if (sql_get_emby(embyid, raise_on_error=True) is not None or
+                                sql_get_emby2(name=embyid, raise_on_error=True) is not None):
+                            continue
+                    except Exception as exc:
+                        LOGGER.warning(f"未绑定账号核对失败，停止清理：{type(exc).__name__}")
+                        return await sendMessage(msg, f"⚠️ 数据库查询失败，已中止扫描，此前发现 {a} 个未绑定账号。")
+                    a += 1
+                    if confirm_delete:
+                        await emby.emby_del(emby_id=embyid)
+                        text += f"🎯 #{v['Name']} 未绑定bot，删除\n"
+                    else:
+                        text += f"🎯 #{v['Name']} 未绑定bot\n"
             except Exception as e:
                 LOGGER.warning(e)
         # 防止触发 MESSAGE_TOO_LONG 异常
@@ -249,10 +252,9 @@ async def kick_not_emby(_, msg):
         sign_name = f'{msg.sender_chat.title}' if msg.sender_chat else f'{msg.from_user.first_name}'
         LOGGER.info(f"{sign_name} 执行了踢出非emby用户的操作")
         embyusers = get_all_emby(emby_has_account())
-        # get tgid
-        embytgs = []
-        if embyusers:
-            embytgs = [i.tg for i in embyusers]
+        if embyusers is None:
+            return await sendMessage(msg, '⚠️ 数据库查询失败，已中止清理。')
+        embytgs = {i.tg for i in embyusers}
         chat_members = [member.user.id async for member in bot.get_chat_members(chat_id=msg.chat.id)]
         until_date = datetime.now() + timedelta(minutes=1)
         for cmember in chat_members:
