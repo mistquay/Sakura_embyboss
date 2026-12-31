@@ -10,6 +10,7 @@
 USDT 订单发的是「收款信息」：二维码内容是收款地址（各钱包扫码都认），说明里醒目写出网络、地址、精确数额、剩余时间，
 地址和数额用等宽字体（点一下即复制），另带「复制地址 / 复制金额」按钮。失效时同样删除或改成「已失效，请勿再转账」。
 """
+import asyncio
 import io
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +21,7 @@ from bot.payments.base import PAY_URL, CreateResult, log_safe
 from bot.payments.qr import render_qrcode_png
 from bot.sql_helper import sql_pay_order
 from bot.schemas.usdt_chains import info as chain_info
-from bot.sql_helper.sql_pay import (CHANNEL_USDT, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_PAID, PayOrder,
+from bot.sql_helper.sql_pay import (CHANNEL_USDT, STATUS_CANCELLED, STATUS_EXPIRED, STATUS_PAID, STATUS_PENDING, PayOrder,
                                     term_text)
 
 PLACEHOLDER_IMAGE = Path(__file__).resolve().parents[2] / "image" / "bot2.png"
@@ -150,17 +151,31 @@ async def send_order_qr(chat_id: int, order: PayOrder, result: CreateResult, exp
     message = await client.send_photo(chat_id, photo=photo, caption=qr_caption(order, result, expire_at),
                                       reply_markup=qr_buttons(order, result))
     message_id = getattr(message, "id", None)
-    if message_id:
-        sql_pay_order.set_qr_message(order.out_trade_no, chat_id, message_id)
+    if not message_id:
+        raise RuntimeError("收款消息未返回编号")
+    if not await asyncio.to_thread(sql_pay_order.set_qr_message, order.out_trade_no, chat_id, message_id):
+        # Telegram 发送期间已到账或关单，或数据库写入失败。只撤下刚发的消息。
+        sent = PayOrder(out_trade_no=order.out_trade_no, pay_channel=order.pay_channel,
+                        chat_id=chat_id, qr_message_id=message_id)
+        await retire_order_qr(sent, "inactive")
+        current = await asyncio.to_thread(sql_pay_order.get_order, order.out_trade_no)
+        if current and current.status == STATUS_PENDING:
+            raise RuntimeError("收款消息记录失败")
+        return None
     return message_id
 
 
 async def send_or_replace_qr(chat_id: int, order: PayOrder, result: CreateResult, expire_at: datetime,
                              reused: bool) -> Optional[int]:
     """用户点购买后发二维码。复用待支付订单时先让旧二维码失效再重发，同一订单永远只留一张码。"""
-    if reused:
-        await retire_order_qr(order, REASON_REPLACED)
-    return await send_order_qr(chat_id, order, result, expire_at)
+    from bot.payments import service
+    async with service._order_lock(order.tg):
+        current = await asyncio.to_thread(sql_pay_order.get_order, order.out_trade_no)
+        if not current or current.status != STATUS_PENDING or datetime.now() >= expire_at:
+            return None
+        if reused or current.qr_message_id:
+            await retire_order_qr(current, REASON_REPLACED)
+        return await send_order_qr(chat_id, current, result, expire_at)
 
 
 async def retire_order_qr(order: PayOrder, reason: str) -> str:

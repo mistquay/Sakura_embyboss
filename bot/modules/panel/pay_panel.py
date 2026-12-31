@@ -267,7 +267,8 @@ async def _create_and_send(call, user, product_id: int, pay_type: str):
     usdt = order.pay_channel == sql_pay.CHANNEL_USDT
     what = '收款信息' if usdt else '二维码'
     try:
-        await qr_messages.send_or_replace_qr(tg, order, started.result, started.expire_at, started.reused)
+        if not await qr_messages.send_or_replace_qr(tg, order, started.result, started.expire_at, started.reused):
+            return
     except Exception as e:  # noqa: BLE001
         LOGGER.error(f"发送{what}失败 out_trade_no={log_safe(order.out_trade_no)}: {type(e).__name__}")
         return await editMessage(call, f'⚠️ {what}发送失败，请稍后再点购买重试。\n订单号：`{order.out_trade_no}`',

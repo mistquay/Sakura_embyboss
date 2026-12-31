@@ -217,7 +217,8 @@ def set_crypto_tx_hash(out_trade_no: str, tx_hash: str) -> bool:
 
 
 def set_qr_message(out_trade_no: str, chat_id: int, message_id: int) -> bool:
-    return _simple_update(out_trade_no, "记录二维码消息", chat_id=chat_id, qr_message_id=message_id)
+    return _simple_update(out_trade_no, "记录二维码消息", PayOrder.status == STATUS_PENDING,
+                          chat_id=chat_id, qr_message_id=message_id)
 
 
 def clear_qr_message(out_trade_no: str, message_id: int) -> bool:

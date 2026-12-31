@@ -143,3 +143,54 @@ def test_service_retire_failure_does_not_break_cancel(db, order, gateway):
         service.set_qr_retirer(old)
     assert result == service.CANCEL_OK
     assert db.order.get_order(order.out_trade_no).status == "cancelled"
+
+
+@pytest.mark.parametrize("during_send", [False, True])
+def test_close_while_sending_never_leaves_live_qr(db, order, during_send):
+    class ClosingClient(FakeClient):
+        async def send_photo(self, *args, **kwargs):
+            assert db.order.close_order(order.out_trade_no, "cancelled")
+            return await super().send_photo(*args, **kwargs)
+
+    result = CreateResult(trade_no="T", kind="payurl", value="https://pay.example.com/1")
+    if not during_send:
+        assert db.order.close_order(order.out_trade_no, "cancelled")
+    client = ClosingClient() if during_send else FakeClient()
+    old = use(client)
+    try:
+        sent = run(qr_messages.send_or_replace_qr(400, order, result, datetime.now() + timedelta(minutes=5), True))
+    finally:
+        qr_messages.set_client_getter(old)
+    assert sent is None
+    if during_send:
+        assert ("delete", 400, 4321) in client.calls
+    else:
+        assert not client.calls
+    assert db.order.get_order(order.out_trade_no).qr_message_id != 4321
+
+
+def test_two_replacements_of_same_snapshot_retire_intermediate_qr(db, order):
+    import asyncio
+
+    class SlowClient(FakeClient):
+        async def send_photo(self, *args, **kwargs):
+            await asyncio.sleep(0)
+            message = await super().send_photo(*args, **kwargs)
+            message.id = sum(c[0] == "photo" for c in self.calls)
+            return message
+
+    async def replace():
+        result = CreateResult(trade_no="T", kind="payurl", value="https://pay.example.com/1")
+        return await qr_messages.send_or_replace_qr(400, order, result, datetime.now() + timedelta(minutes=5), True)
+
+    async def both():
+        await asyncio.gather(replace(), replace())
+
+    client = SlowClient()
+    old = use(client)
+    try:
+        run(both())
+    finally:
+        qr_messages.set_client_getter(old)
+    assert [c[2] for c in client.calls if c[0] == "delete"] == [777, 1]
+    assert db.order.get_order(order.out_trade_no).qr_message_id == 2
