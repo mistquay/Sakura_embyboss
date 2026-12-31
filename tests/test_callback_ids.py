@@ -190,6 +190,16 @@ def test_self_delete_uses_full_uuid_from_db(env):
     assert "已经为您删除" in env.ui.last("edit")[1]
 
 
+def test_delete_confirmation_expires_when_account_changes(env):
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(USER, embyid=UUID, lv="b")
+    sql_update_emby(Emby.tg == USER, pwd2="1234")
+    _verify_delme(env, USER)
+    sql_update_emby(Emby.tg == USER, embyid=OTHER_UUID)
+    click(env, USER, "delemby")
+    assert not env.emby.deleted and get_user(USER).embyid == OTHER_UUID
+
+
 def test_delete_requires_safety_code(env):
     add_user(USER, embyid=UUID, lv="b")
     from bot.sql_helper.sql_emby import Emby, sql_update_emby
@@ -213,7 +223,8 @@ def test_delete_verification_expires(env, monkeypatch):
     from bot.sql_helper.sql_emby import Emby, sql_update_emby
     sql_update_emby(Emby.tg == USER, pwd2="1234")
     _verify_delme(env, USER)
-    env.mp._del_verified[USER] -= env.mp.DEL_VERIFY_TTL + 1
+    import time
+    monkeypatch.setattr(env.mp._del_verified, "timer", lambda: time.monotonic() + env.mp.DEL_VERIFY_TTL + 1)
     click(env, USER, "delemby")
     assert env.emby.deleted == [] and get_user(USER).embyid == UUID
 
@@ -235,7 +246,6 @@ def test_forged_delete_button_cannot_touch_other_account(env):
 
 def test_delete_without_account(env):
     add_user(USER)
-    env.mp._del_verified[USER] = __import__("time").monotonic()
     click(env, USER, "delemby")
     assert env.emby.deleted == [] and "未查询到账户" in env.ui.last("answer")[1]
 

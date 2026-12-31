@@ -36,7 +36,7 @@ from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_all, xacc_u
                                         xquota_set_total, xcode_add,
                                         xcode_unused_of, xcode_list, xcode_days_of, xquota_pool_used,
                                         xquota_pool_total, POOL_MAIN, POOL_OPEN)
-from bot.modules.panel.xserver_panel import _enc, _dec, _xc_of
+from bot.modules.panel.xserver_panel import _enc, _dec, _xc_of, _delete_prompt
 from bot.func_helper import xs_picker
 
 POOL_LABEL = {POOL_MAIN: '主服用户', POOL_OPEN: '开放池'}
@@ -852,7 +852,7 @@ async def xs_admin_delete_ask(_, call):
     if not a or not a.embyid:
         return await callAnswer(call, '❌ 无有效账号', True)
     await callAnswer(call, '⚠️ 请确认删除')
-    await editMessage(
+    shown = await editMessage(
         call,
         f'**确认删除体验服账号？**\n\n用户名：`{a.name}`\nTG：`{a.tg}`\n'
         '远端账号、本地记录及所占名额都会被清理。',
@@ -861,6 +861,8 @@ async def xs_admin_delete_ask(_, call):
             [('🔙 取消', f'xsa:u:{sid_hex}:{tg}')],
         ]),
     )
+    if shown is not False:
+        _delete_prompt(call, a, admin=True)
 
 
 @bot.on_callback_query(filters.regex('^xsa:oxc:') & admins_on_filter)
@@ -871,6 +873,8 @@ async def xs_admin_delete_cb(_, call):
         a = xacc_get(sid, tg)
         if not a or not a.embyid:
             return await callAnswer(call, '❌ 无有效账号', True)
+        if not _delete_prompt(call, a, admin=True, consume=True):
+            return await callAnswer(call, '⚠️ 确认已失效，请重新点删除', True)
         svc = get_service(sid)
         if svc is None:
             return await callAnswer(call, '⚠️ 服务器未开放', True)

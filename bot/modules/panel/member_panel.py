@@ -10,6 +10,7 @@ import datetime
 import math
 import random
 import time
+from cacheout import Cache
 from datetime import timedelta, datetime
 from bot.schemas import ExDate, Yulv
 from bot import bot, LOGGER, _open, emby_line, sakura_b, ranks, group, config, bot_name, schedall
@@ -33,9 +34,9 @@ from bot.sql_helper.sql_code import sql_count_c_code
 from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2
 
-# 自助删号：安全码验证通过后记 {tg: 验证时刻}，点「确定」时取走；没验证或超时的 'delemby' 点击不执行删除
+# 自助删号只对验证时展示的账号和消息生效。
 DEL_VERIFY_TTL = 300
-_del_verified = {}
+_del_verified = Cache(maxsize=1024, ttl=DEL_VERIFY_TTL, timer=time.monotonic)
 
 # 创号函数（paid_order：已付款的注册订单，付款前已检查过名额，开号跳过名额与注册资格检查）
 async def create_user(_, call, stats, paid_order=None):
@@ -385,6 +386,7 @@ async def bind_tg(_, call):
 # kill yourself
 @bot.on_callback_query(filters.regex('delme'))
 async def del_me(_, call):
+    _del_verified.delete(call.from_user.id)
     e = sql_get_emby_by_tg(call.from_user.id)
     if e is None:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
@@ -407,19 +409,14 @@ async def del_me(_, call):
         else:
             if m.text == e.pwd2:
                 await m.delete()
-                await editMessage(call, '**⚠️ 如果您的账户到期，我们将封存您的账户，但仍保留数据'
+                shown = await editMessage(call, '**⚠️ 如果您的账户到期，我们将封存您的账户，但仍保留数据'
                                         '而如果您选择删除，这意味着服务器会将您此前的活动数据全部删除。\n**',
                                   buttons=del_me_ikb())
-                _del_verified[call.from_user.id] = time.monotonic()
+                if shown is not False:
+                    _del_verified.set(call.from_user.id, (call.message.id, e.embyid))
             else:
                 await m.delete()
                 await editMessage(call, '**💢 验证不通过，安全码错误。**', re_delme_ikb)
-
-
-def _take_del_verified(tg) -> bool:
-    """取走并检查删号前的安全码验证标记（一次性，DEL_VERIFY_TTL 秒内有效）。"""
-    at = _del_verified.pop(tg, None)
-    return at is not None and time.monotonic() - at <= DEL_VERIFY_TTL
 
 
 # 按钮数据只认 'delemby'：不带 Emby ID，删的永远是点击者自己的账户。
@@ -427,23 +424,25 @@ def _take_del_verified(tg) -> bool:
 @bot.on_callback_query(filters.regex(r'^delemby(-.*)?$'))
 async def del_emby(_, call):
     tg = call.from_user.id
+    verified = _del_verified.get(tg)
+    _del_verified.delete(tg)
     if call.data != 'delemby':
-        _del_verified.pop(tg, None)
         return await callAnswer(call, '⚠️ 按钮已失效，请重新点「删除账号」操作', True)
-    if not _take_del_verified(tg):
-        return await callAnswer(call, '⚠️ 安全码验证已过期，请重新点「删除账号」验证', True)
-    e = sql_get_emby_by_tg(tg)
-    if e is None or e.embyid is None:
-        return await callAnswer(call, '未查询到账户，不许乱点！💢', True)
-
-    send = await callAnswer(call, "🎯 get，正在删除ing。。。")
-    if send is False:
-        return
-
-    embyid = e.embyid
-    if await emby.emby_del(emby_id=embyid):
-        sql_update_emby(Emby.tg == tg, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None)
-        tem_deluser()
+    async with get_user_lock(tg):
+        e = sql_get_emby_by_tg(tg)
+        if not e or not e.embyid:
+            return await callAnswer(call, '未查询到账户，不许乱点！💢', True)
+        if verified != (call.message.id, e.embyid):
+            return await callAnswer(call, '⚠️ 安全码验证已过期，请重新点「删除账号」验证', True)
+        if await callAnswer(call, "🎯 get，正在删除ing。。。") is False:
+            return
+        deleted = await emby.emby_del(emby_id=e.embyid)
+        if deleted:
+            if not sql_update_emby((Emby.tg == tg) & (Emby.embyid == e.embyid), embyid=None,
+                                   name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None):
+                return await editMessage(call, '⚠️ 账号已删除，本地记录清理失败，请联系管理。', buttons=back_members_ikb)
+            tem_deluser()
+    if deleted:
         send1 = await editMessage(call, '🗑️ 好了，已经为您删除...\n愿来日各自安好，山高水长，我们有缘再见！',
                                   buttons=back_members_ikb)
         if send1 is False:

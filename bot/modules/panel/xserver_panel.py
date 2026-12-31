@@ -15,6 +15,8 @@ server_id 做 utf-8 hex 编码，数据仅含 0-9a-f 与前缀，不会命中任
 非锚定 handler 正则（'server'/'create'/'members'/'delme' 等均含非十六进制字符）。
 """
 import re
+import time
+from cacheout import Cache
 from datetime import datetime, timedelta
 
 from pyrogram import filters
@@ -625,6 +627,19 @@ async def xs_create(_, call):
 
 # ---------------- 注销 ----------------
 
+_delete_prompts = Cache(maxsize=1024, ttl=300, timer=time.monotonic)
+
+
+def _delete_prompt(call, account, *, admin=False, consume=False):
+    """确认仅对同一消息展示的账号有效，不把媒体账号 ID 塞入按钮。"""
+    key = (admin, call.from_user.id, getattr(call.message, 'id', None), account.server_id, account.tg)
+    if consume:
+        expected = _delete_prompts.get(key)
+        _delete_prompts.delete(key)
+        return expected == account.embyid
+    _delete_prompts.set(key, account.embyid)
+
+
 @bot.on_callback_query(filters.regex('^xs:d:') & user_in_group_on_filter)
 async def xs_del(_, call):
     sid = _dec(call.data.split(':')[2])
@@ -632,9 +647,11 @@ async def xs_del(_, call):
     if not a or not a.embyid:
         return await callAnswer(call, '💦 你在该服务器没有账号', True)
     await callAnswer(call, '⚠️ 注销将立即删除账号并回收名额', True)
-    await editMessage(call, f'**⚠️ 确认注销 `{a.name}` ？**\n\n账号将被立即删除，名额归还。',
+    shown = await editMessage(call, f'**⚠️ 确认注销 `{a.name}` ？**\n\n账号将被立即删除，名额归还。',
                       buttons=ikb([[('🎯 确认注销', f'xs:dc:{_enc(sid)}')],
                                    [('🔙 取消', f'xs:h:{_enc(sid)}')]]))
+    if shown is not False:
+        _delete_prompt(call, a)
 
 
 @bot.on_callback_query(filters.regex('^xs:dc:') & user_in_group_on_filter)
@@ -645,6 +662,8 @@ async def xs_del_confirm(_, call):
         a = xacc_get(sid, tg)
         if not a or not a.embyid:
             return await callAnswer(call, '💦 账号已不存在', True)
+        if not _delete_prompt(call, a, consume=True):
+            return await callAnswer(call, '⚠️ 确认已失效，请重新点注销', True)
         svc = get_service(sid)
         if svc is None:
             return await callAnswer(call, '⚠️ 服务器未开放，无法注销', True)

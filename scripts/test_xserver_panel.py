@@ -427,6 +427,7 @@ class OpenFlowTests(unittest.TestCase):
         self.assertEqual(sx.xacc_get("test", 222).pool, sx.POOL_OPEN)
 
         # 注销：退 open 池名额、不退积分
+        run(xp.xs_del(None, FakeCall(222, "xs:d:" + xp._enc("test"))))
         run(xp.xs_del_confirm(None, FakeCall(222, "xs:dc:" + xp._enc("test"))))
         q = sx.xquota_get("test")
         self.assertEqual((q.used, q.used_open), (0, 0))
@@ -528,6 +529,22 @@ class OpenFlowTests(unittest.TestCase):
         self.assertIsNone(sx.xacc_get("test", 111))
         self.assertTrue(any("状态异常" in str(item) for item in captured))
 
+    def test_old_confirmation_does_not_delete_new_account(self):
+        setup_server()
+        add_main(111)
+        svc = FakeService()
+        patch_service(svc)
+        open_account(FakeCall(111), "test", "t_old", "pw", "9")
+        sid = xp._enc("test")
+        run(xp.xs_del(None, FakeCall(111, f"xs:d:{sid}")))
+        run(xa.xs_admin_delete_ask(None, FakeCall(1, f"xsa:ox:{sid}:111")))
+        sx.xacc_update("test", 111, embyid="next")
+        run(xp.xs_del_confirm(None, FakeCall(111, f"xs:dc:{sid}")))
+        run(xa.xs_admin_delete_cb(None, FakeCall(1, f"xsa:oxc:{sid}:111")))
+        self.assertEqual(svc.deleted, [])
+        self.assertEqual(sx.xacc_get("test", 111).embyid, "next")
+        self.assertEqual(sx.xquota_get("test").used, 1)
+
     def test_delme_releases_quota(self):
         setup_server()
         add_main(111)
@@ -536,6 +553,7 @@ class OpenFlowTests(unittest.TestCase):
         open_account(FakeCall(111), "test", "t_alice", "pw", "9")
         self.assertEqual(sx.xquota_get("test").used, 1)
         captured.clear()
+        run(xp.xs_del(None, FakeCall(111, "xs:d:" + xp._enc("test"))))
         run(xp.xs_del_confirm(None, FakeCall(111, "xs:dc:" + xp._enc("test"))))
         self.assertEqual(svc.deleted, ["ID-t_alice"])
         self.assertIsNone(sx.xacc_get("test", 111))
@@ -1064,6 +1082,7 @@ class ReopenTests(unittest.TestCase):
         add_main(1004, name="iris", iv=250, embyid=None, lv='d')
         patch_service(FakeService())
         open_account(FakeCall(1004), "test", "t_iris", None, "1", copied=False)
+        run(xp.xs_del(None, FakeCall(1004, "xs:d:" + xp._enc("test"))))
         run(xp.xs_del_confirm(None, FakeCall(1004, "xs:dc:" + xp._enc("test"))))
         open_account(FakeCall(1004), "test", "t_iris2", None, "1", copied=False)
         with sx.Session() as s:
