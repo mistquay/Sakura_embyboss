@@ -357,22 +357,27 @@ def xacc_add(server_id: str, tg: int, embyid: str, name: str, pwd: str, pwd2: st
             return False
 
 
-def xacc_update(server_id: str, tg: int, **kwargs) -> bool:
-    with Session() as session:
-        try:
-            row = session.query(XserverAccount).filter(
-                XserverAccount.server_id == server_id,
-                XserverAccount.tg == tg).first()
-            if row is None:
+def xacc_update(server_id: str, tg: int, *, expected_id=None, **kwargs) -> Optional[bool]:
+    """只有目标仍是同一个账号时才更新。提交不明先核对，无法确认时返回 None。"""
+    key = (server_id, tg)
+    try:
+        with Session.begin() as session:
+            row = session.get(XserverAccount, key, with_for_update=True)
+            if row is None or (expected_id is not None and row.embyid != expected_id):
                 return False
             for k, v in kwargs.items():
                 setattr(row, k, v)
-            session.commit()
-            return True
-        except Exception as e:
-            LOGGER.error(f"【xserver】acc_update 失败 {server_id}/{tg}: {type(e).__name__}")
-            session.rollback()
-            return False
+        return True
+    except Exception as exc:
+        LOGGER.error(f"【xserver】acc_update 失败 {server_id}/{tg}: {type(exc).__name__}")
+        try:
+            with Session() as session:
+                saved = session.get(XserverAccount, key, with_for_update=True)
+                if not saved or (expected_id is not None and saved.embyid != expected_id):
+                    return None
+                return all(getattr(saved, k) == v for k, v in kwargs.items())
+        except Exception:
+            return None
 
 
 def xacc_delete(server_id: str, tg: int) -> bool:

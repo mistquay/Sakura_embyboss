@@ -36,7 +36,7 @@ from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_all, xacc_u
                                         xquota_set_total, xcode_add,
                                         xcode_unused_of, xcode_list, xcode_days_of, xquota_pool_used,
                                         xquota_pool_total, POOL_MAIN, POOL_OPEN)
-from bot.modules.panel.xserver_panel import _enc, _dec, _xc_of, _delete_prompt
+from bot.modules.panel.xserver_panel import _enc, _dec, _xc_of, _account_prompt
 from bot.func_helper import xs_picker
 
 POOL_LABEL = {POOL_MAIN: '主服用户', POOL_OPEN: '开放池'}
@@ -676,8 +676,11 @@ async def _xs_admin_extend(msg, args, sid):
             if not await svc.emby_change_policy(a.embyid, disable=False):
                 return await _command_reply(msg, '❌ 远端解封失败，续期已中止')
         base = a.ex if (a.ex and a.ex > datetime.now()) else datetime.now()
-        new_ex = base + timedelta(days=days)
-        if not xacc_update(sid, a.tg, ex=new_ex, lv='b'):
+        new_ex = (base + timedelta(days=days)).replace(microsecond=0)
+        saved = xacc_update(sid, a.tg, expected_id=a.embyid, ex=new_ex, lv='b')
+        if saved is None:
+            return await _command_reply(msg, '⚠️ 续期结果待核对，请勿重复操作')
+        if not saved:
             if a.lv != 'b' and svc:
                 await svc.emby_change_policy(a.embyid, disable=True)
             return await _command_reply(msg, '❌ 到期时间写入数据库失败，续期已中止')
@@ -802,45 +805,45 @@ async def xs_admin_user(_, call):
         btn.append(('🗑 删除', f'xsa:ox:{sid_hex}:{tg}'))
     btn.append(('🗂 档案', f'xsq:u:{tg}'))
     btn.append(('🔙 列表', f'xsq:l:{sid_hex}:0'))
-    await editMessage(call, text, buttons=ikb([btn]))
+    shown = await editMessage(call, text, buttons=ikb([btn]))
+    if shown is not False and a.embyid:
+        _account_prompt(call, a, action='disable' if a.lv == 'b' else 'enable')
+
+
+async def _apply_account_policy(_, call, disable):
+    _, _, sid_hex, tg_s = call.data.split(':')
+    sid, tg = _dec(sid_hex), int(tg_s)
+    async with get_user_lock(tg):
+        a = xacc_get(sid, tg)
+        if not a or not a.embyid:
+            return await callAnswer(call, '❌ 无有效账号', True)
+        action = 'disable' if disable else 'enable'
+        if (a.lv == 'b') != disable or not _account_prompt(call, a, action=action, consume=True):
+            return await callAnswer(call, '⚠️ 面板已失效，请重新查询', True)
+        svc = get_service(sid)
+        if svc is None:
+            return await callAnswer(call, '⚠️ 服务器未开放', True)
+        if not await svc.emby_change_policy(a.embyid, disable=disable):
+            return await callAnswer(call, '❌ 远端策略修改失败', True)
+        saved = xacc_update(sid, tg, expected_id=a.embyid, lv='c' if disable else 'b')
+        if saved is None:
+            return await callAnswer(call, '⚠️ 数据库更新结果待核对，请勿重复操作', True)
+        if not saved:
+            restored = await svc.emby_change_policy(a.embyid, disable=not disable)
+            status = '已回滚远端策略' if restored else '远端策略需人工核对'
+            return await callAnswer(call, f'❌ 本地状态写入失败，{status}', True)
+    await callAnswer(call, '🔒 已封印' if disable else '🔓 已解封')
+    await xs_admin_user(_, call)
 
 
 @bot.on_callback_query(filters.regex('^xsa:od:') & admins_on_filter)
 async def xs_admin_disable(_, call):
-    _, _, sid_hex, tg_s = call.data.split(':')
-    sid, tg = _dec(sid_hex), int(tg_s)
-    a = xacc_get(sid, tg)
-    if not a or not a.embyid:
-        return await callAnswer(call, '❌ 无有效账号', True)
-    svc = get_service(sid)
-    if svc is None:
-        return await callAnswer(call, '⚠️ 服务器未开放', True)
-    if not await svc.emby_change_policy(a.embyid, disable=True):
-        return await callAnswer(call, '❌ 远端策略修改失败', True)
-    if not xacc_update(sid, tg, lv='c'):
-        await svc.emby_change_policy(a.embyid, disable=False)
-        return await callAnswer(call, '❌ 本地状态写入失败，已回滚远端策略', True)
-    await callAnswer(call, '🔒 已封印')
-    await xs_admin_user(_, call)
+    await _apply_account_policy(_, call, True)
 
 
 @bot.on_callback_query(filters.regex('^xsa:oe:') & admins_on_filter)
 async def xs_admin_enable(_, call):
-    _, _, sid_hex, tg_s = call.data.split(':')
-    sid, tg = _dec(sid_hex), int(tg_s)
-    a = xacc_get(sid, tg)
-    if not a or not a.embyid:
-        return await callAnswer(call, '❌ 无有效账号', True)
-    svc = get_service(sid)
-    if svc is None:
-        return await callAnswer(call, '⚠️ 服务器未开放', True)
-    if not await svc.emby_change_policy(a.embyid, disable=False):
-        return await callAnswer(call, '❌ 远端策略修改失败', True)
-    if not xacc_update(sid, tg, lv='b'):
-        await svc.emby_change_policy(a.embyid, disable=True)
-        return await callAnswer(call, '❌ 本地状态写入失败，已回滚远端策略', True)
-    await callAnswer(call, '🔓 已解封')
-    await xs_admin_user(_, call)
+    await _apply_account_policy(_, call, False)
 
 
 @bot.on_callback_query(filters.regex('^xsa:ox:') & admins_on_filter)
@@ -861,7 +864,7 @@ async def xs_admin_delete_ask(_, call):
         ]),
     )
     if shown is not False:
-        _delete_prompt(call, a, admin=True)
+        _account_prompt(call, a, action='admin_delete')
 
 
 @bot.on_callback_query(filters.regex('^xsa:oxc:') & admins_on_filter)
@@ -872,7 +875,7 @@ async def xs_admin_delete_cb(_, call):
         a = xacc_get(sid, tg)
         if not a or not a.embyid:
             return await callAnswer(call, '❌ 无有效账号', True)
-        if not _delete_prompt(call, a, admin=True, consume=True):
+        if not _account_prompt(call, a, action='admin_delete', consume=True):
             return await callAnswer(call, '⚠️ 确认已失效，请重新点删除', True)
         svc = get_service(sid)
         if svc is None:

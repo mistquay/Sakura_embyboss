@@ -589,17 +589,17 @@ async def xs_create(_, call):
 
 # ---------------- 注销 ----------------
 
-_delete_prompts = Cache(maxsize=1024, ttl=300, timer=time.monotonic)
+_account_prompts = Cache(maxsize=1024, ttl=300, timer=time.monotonic)
 
 
-def _delete_prompt(call, account, *, admin=False, consume=False):
+def _account_prompt(call, account, *, action='delete', consume=False):
     """确认仅对同一消息展示的账号有效，不把媒体账号 ID 塞入按钮。"""
-    key = (admin, call.from_user.id, getattr(call.message, 'id', None), account.server_id, account.tg)
+    key = (action, call.from_user.id, getattr(call.message, 'id', None), account.server_id, account.tg)
     if consume:
-        expected = _delete_prompts.get(key)
-        _delete_prompts.delete(key)
+        expected = _account_prompts.get(key)
+        _account_prompts.delete(key)
         return expected == account.embyid
-    _delete_prompts.set(key, account.embyid)
+    _account_prompts.set(key, account.embyid)
 
 
 @bot.on_callback_query(filters.regex('^xs:d:') & user_in_group_on_filter)
@@ -613,7 +613,7 @@ async def xs_del(_, call):
                       buttons=ikb([[('🎯 确认注销', f'xs:dc:{_enc(sid)}')],
                                    [('🔙 取消', f'xs:h:{_enc(sid)}')]]))
     if shown is not False:
-        _delete_prompt(call, a)
+        _account_prompt(call, a)
 
 
 @bot.on_callback_query(filters.regex('^xs:dc:') & user_in_group_on_filter)
@@ -624,7 +624,7 @@ async def xs_del_confirm(_, call):
         a = xacc_get(sid, tg)
         if not a or not a.embyid:
             return await callAnswer(call, '💦 账号已不存在', True)
-        if not _delete_prompt(call, a, consume=True):
+        if not _account_prompt(call, a, consume=True):
             return await callAnswer(call, '⚠️ 确认已失效，请重新点注销', True)
         svc = get_service(sid)
         if svc is None:

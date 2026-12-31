@@ -289,3 +289,32 @@ def test_activity_prefers_latest_record_before_taking_action(jobs, activity, lv)
     jobs.media.emby_change_policy.assert_not_awaited()
     jobs.media.emby_del.assert_not_awaited()
     assert get_user(10).lv == lv
+
+
+def test_cascade_does_not_send_success_before_db_write(jobs, monkeypatch):
+    add_user(10, "main", "c")
+    assert xs.xacc_add("s", 10, "ext", "x", None, None, datetime.now() + timedelta(days=2))
+    mod = jobs.load("scheduler/xserver_ex")
+    with monkeypatch.context() as m:
+        m.setattr(mod, "xacc_update", lambda *args, **kw: False)
+        run(mod.check_xserver_expired())
+    bot.bot.send_message.assert_not_awaited()
+    run(mod.check_xserver_expired())
+    bot.bot.send_message.assert_awaited_once()
+    assert xs.xacc_get("s", 10).lv == "c"
+
+
+@pytest.mark.parametrize("stage", ["before_commit", "after_commit"])
+def test_xserver_policy_update_reconciles_after_commit_disconnect(jobs, stage):
+    assert xs.xacc_add("s", 10, "ext", "x", None, None, datetime.now() + timedelta(days=2))
+
+    def disconnect(session):
+        raise ConnectionError
+
+    event.listen(Session, stage, disconnect)
+    try:
+        saved = xs.xacc_update("s", 10, lv="c")
+    finally:
+        event.remove(Session, stage, disconnect)
+    assert saved is (stage == "after_commit")
+    assert (xs.xacc_get("s", 10).lv == "c") == saved

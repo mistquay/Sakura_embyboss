@@ -99,7 +99,9 @@ async def _cascade_pass(servers):
                                  f'`{a.name}` 已同步删除，名额已释放。')
                 elif main.lv == 'c' and a.lv == 'b':
                     if await svc.emby_change_policy(a.embyid, disable=True):
-                        xacc_update(xc.id, a.tg, lv='c')
+                        if not xacc_update(xc.id, a.tg, expected_id=a.embyid, lv='c'):
+                            LOGGER.warning(f'【xserver主服级联】本地更新未确认，待下轮重试 tg={a.tg}')
+                            continue
                         LOGGER.info(f'【xserver主服级联】{xc.name} 封印 `{a.name}` '
                                     f'(tg={a.tg})：主服已被封')
                         try:

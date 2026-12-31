@@ -1069,6 +1069,33 @@ class AdminPanelEntryTests(unittest.TestCase):
         ])
         self.assertNotIn("t_remove_success", group_notices()[0])
 
+    def test_policy_button_requires_original_binding(self):
+        setup_server()
+        add_main(2005)
+        svc = FakeService()
+        patch_service(svc)
+        open_account(FakeCall(2005), "test", "t_one", None, "1")
+        sid_hex = xp._enc("test")
+        run(xa.xs_admin_user(None, FakeCall(1, f"xsa:u:{sid_hex}:2005")))
+        sx.xacc_update("test", 2005, embyid="next")
+        run(xa.xs_admin_disable(None, FakeCall(1, f"xsa:od:{sid_hex}:2005")))
+        self.assertFalse(svc.policy)
+        self.assertEqual(sx.xacc_get("test", 2005).lv, "b")
+
+    def test_repeated_policy_click_updates_once(self):
+        setup_server()
+        add_main(2006)
+        svc = FakeService()
+        patch_service(svc)
+        open_account(FakeCall(2006), "test", "t_one", None, "1")
+        sid_hex = xp._enc("test")
+        run(xa.xs_admin_user(None, FakeCall(1, f"xsa:u:{sid_hex}:2006")))
+        for action, handler in [("od", xa.xs_admin_disable), ("oe", xa.xs_admin_enable)]:
+            for _ in range(2):
+                run(handler(None, FakeCall(1, f"xsa:{action}:{sid_hex}:2006")))
+        self.assertEqual(svc.policy, [("ID-t_one", True), ("ID-t_one", False)])
+        self.assertEqual(sx.xacc_get("test", 2006).lv, "b")
+
     def test_panel_delete_requires_confirmation(self):
         setup_server()
         add_main(2003, name="delete-user")
