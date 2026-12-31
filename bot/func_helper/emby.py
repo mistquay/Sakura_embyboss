@@ -248,6 +248,8 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
         :param days: 有效天数
         :return: (用户ID, 密码, 过期时间) 或 False
         """
+        user_id = None
+        completed = False
         try:
             expiry_date = datetime.now() + timedelta(days=days)
             
@@ -290,11 +292,16 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
                 LOGGER.error(f"设置媒体库权限异常: {name} (ID: {user_id}) - {str(e)}")
             
             LOGGER.info(f"成功创建用户: {name} (ID: {user_id})")
+            completed = True
             return user_id, password, expiry_date
             
         except Exception as e:
-            LOGGER.error(f"创建用户异常: {name} - {str(e)}")
+            LOGGER.error(f"创建用户异常: {type(e).__name__}")
             return False
+        finally:
+            # 仅清理由本次 New 明确返回的半成品，不按名字查找。
+            if user_id and not completed and not await self.emby_del(user_id):
+                LOGGER.error(f"新建账号初始化失败且回滚失败，需人工核对 ID={user_id}")
 
     async def emby_del(self, emby_id: str) -> bool:
         """

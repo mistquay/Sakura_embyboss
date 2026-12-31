@@ -38,6 +38,8 @@ class XserverService(Embyservice):
         安全码 pwd2 由调用方自行落库（仅存 bot 数据库，不发往 emby）。
         :return: (emby_id, 登录密码, 到期时间) 或 False
         """
+        user_id = None
+        completed = False
         try:
             expiry_date = datetime.now() + timedelta(days=days)
 
@@ -55,8 +57,6 @@ class XserverService(Embyservice):
                                          json=pwd_policy(user_id, new=new_pwd))
             if not result.success:
                 LOGGER.error(f"【xserver:{self.xc.id}】设置密码失败 {name}: {result.error}")
-                # 半成品账号立即远端删除，避免占用同名
-                await self._request('DELETE', f'/emby/Users/{user_id}')
                 return False
 
             # 各 xserver 自己的隐藏库与连接数限制，不污染主服策略
@@ -65,7 +65,6 @@ class XserverService(Embyservice):
             result = await self._request('POST', f'/emby/Users/{user_id}/Policy', json=policy)
             if not result.success:
                 LOGGER.error(f"【xserver:{self.xc.id}】设置策略失败 {name}: {result.error}")
-                await self._request('DELETE', f'/emby/Users/{user_id}')
                 return False
 
             try:
@@ -77,10 +76,14 @@ class XserverService(Embyservice):
                 LOGGER.error(f"【xserver:{self.xc.id}】隐藏媒体库异常 {name}({user_id}): {e}")
 
             LOGGER.info(f"【xserver:{self.xc.id}】成功创建用户: {name} (ID: {user_id})")
+            completed = True
             return user_id, new_pwd, expiry_date
         except Exception as e:
-            LOGGER.error(f"【xserver:{self.xc.id}】创建用户异常 {name}: {e}")
+            LOGGER.error(f"【xserver:{self.xc.id}】创建用户异常：{type(e).__name__}")
             return False
+        finally:
+            if user_id and not completed and not await self.emby_del(user_id):
+                LOGGER.error(f"【xserver:{self.xc.id}】初始化失败且回滚失败，需人工核对 ID={user_id}")
 
     async def x_delete(self, emby_id: str) -> bool:
         """远端删号（到期回收/用户注销/管理员删除共用）"""
