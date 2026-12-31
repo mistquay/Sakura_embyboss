@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional, Tuple
 
 from bot import LOGGER
+from bot.func_helper.concurrency import get_user_lock
 from bot.payments import service
 from bot.payments.base import log_safe
 from bot.sql_helper import Session
@@ -79,7 +80,8 @@ def done_text(order: PayOrder, effect: str, value) -> str:
 
 async def fulfill_xserver(order: PayOrder) -> str:
     no = order.out_trade_no
-    result, effect, value = await asyncio.to_thread(_xs_tx, no)
+    async with get_user_lock(order.tg):
+        result, effect, value = await asyncio.to_thread(_xs_tx, no)
     if result == "already":
         return service.FULFILL_ALREADY
     if result == "skipped":

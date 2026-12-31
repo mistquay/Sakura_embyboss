@@ -12,11 +12,12 @@ xserver 到期检测 + 主服软级联。每小时跑一次（schedall.xserver_c
 from datetime import datetime
 
 from bot import bot, LOGGER
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.xserver import (enabled_servers, get_service,
                                      notify_xserver_deleted)
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
-from bot.sql_helper.sql_xserver import (xacc_all, xacc_delete, xacc_expired_rows,
-                                        xacc_update, xquota_give, POOL_MAIN)
+from bot.sql_helper.sql_xserver import (xacc_all, xacc_get, xacc_release, xacc_expired_rows,
+                                        xacc_update, POOL_MAIN)
 
 
 async def _remote_delete(svc, a) -> bool:
@@ -33,9 +34,8 @@ async def _purge(svc, xc, a, reason: str, notice: str) -> bool:
     if not await _remote_delete(svc, a):
         LOGGER.warning(f'【xserver{reason}】{xc.id} 远端删除失败，保留待重试 tg={a.tg}')
         return False
-    if not xacc_delete(xc.id, a.tg):
+    if not xacc_release(a, keep_grant=True):
         return False
-    xquota_give(xc.id, a.pool or POOL_MAIN)
     LOGGER.info(f'【xserver{reason}】{xc.name} 已删除 `{a.name}` (tg={a.tg})，'
                 f'名额已退回{a.pool or POOL_MAIN}')
     try:
@@ -62,11 +62,14 @@ async def _expire_pass(servers):
         if svc is None:
             continue
         rows = xacc_expired_rows(xc.id, now)
-        for a in rows:
-            # DAO 保证返回行必有 embyid（到期行 / 已建号无期限的半成品）
-            await _purge(svc, xc, a, '到期自动删除',
-                         f'🧪 你的 {xc.name} 体验账号 `{a.name}` 已到期删除，'
-                         f'名额已释放。欢迎下次再来体验～')
+        for candidate in rows:
+            async with get_user_lock(candidate.tg):
+                a = xacc_get(xc.id, candidate.tg)
+                if not a or a.embyid != candidate.embyid or (a.ex and a.ex >= now):
+                    continue
+                await _purge(svc, xc, a, '到期自动删除',
+                             f'🧪 你的 {xc.name} 体验账号 `{a.name}` 已到期删除，'
+                             f'名额已释放。欢迎下次再来体验～')
 
 
 async def _cascade_pass(servers):
@@ -80,26 +83,31 @@ async def _cascade_pass(servers):
                 continue  # 未开号的资格行
             if (a.pool or POOL_MAIN) != POOL_MAIN:
                 continue  # open 池体验用户与主服无关
-            try:
-                main = sql_get_emby_by_tg(a.tg, raise_on_error=True)
-            except Exception as exc:
-                LOGGER.warning(f'【xserver主服级联】查询主服失败，跳过本轮级联：{type(exc).__name__}')
-                return
-            if main is None or not main.embyid:
-                await _purge(svc, xc, a, '主服账号清理后同步删除',
-                             f'🧪 你的主服账号已被删除/清理，{xc.name} 体验账号 '
-                             f'`{a.name}` 已同步删除，名额已释放。')
-            elif main.lv == 'c' and a.lv == 'b':
-                if await svc.emby_change_policy(a.embyid, disable=True):
-                    xacc_update(xc.id, a.tg, lv='c')
-                    LOGGER.info(f'【xserver主服级联】{xc.name} 封印 `{a.name}` '
-                                f'(tg={a.tg})：主服已被封')
-                    try:
-                        await bot.send_message(
-                            a.tg, f'🧪 你的主服账号已被封禁，{xc.name} 体验账号 '
-                                  f'`{a.name}` 已同步封印。主服恢复后可联系管理员解封。')
-                    except Exception as e:
-                        LOGGER.warning(f'【xserver主服级联】通知失败 {a.tg}: {e}')
+            async with get_user_lock(a.tg):
+                current = xacc_get(xc.id, a.tg)
+                if not current or current.embyid != a.embyid or (current.pool or POOL_MAIN) != POOL_MAIN:
+                    continue
+                a = current
+                try:
+                    main = sql_get_emby_by_tg(a.tg, raise_on_error=True)
+                except Exception as exc:
+                    LOGGER.warning(f'【xserver主服级联】查询主服失败，跳过本轮级联：{type(exc).__name__}')
+                    return
+                if main is None or not main.embyid:
+                    await _purge(svc, xc, a, '主服账号清理后同步删除',
+                                 f'🧪 你的主服账号已被删除/清理，{xc.name} 体验账号 '
+                                 f'`{a.name}` 已同步删除，名额已释放。')
+                elif main.lv == 'c' and a.lv == 'b':
+                    if await svc.emby_change_policy(a.embyid, disable=True):
+                        xacc_update(xc.id, a.tg, lv='c')
+                        LOGGER.info(f'【xserver主服级联】{xc.name} 封印 `{a.name}` '
+                                    f'(tg={a.tg})：主服已被封')
+                        try:
+                            await bot.send_message(
+                                a.tg, f'🧪 你的主服账号已被封禁，{xc.name} 体验账号 '
+                                      f'`{a.name}` 已同步封印。主服恢复后可联系管理员解封。')
+                        except Exception as e:
+                            LOGGER.warning(f'【xserver主服级联】通知失败 {a.tg}: {e}')
 
 
 # 启动时注册：每小时检测一次体验服到期+级联（schedall.xserver_check_ex 控制开关）

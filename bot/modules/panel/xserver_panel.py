@@ -30,7 +30,7 @@ from bot.func_helper.xserver import (get_service, enabled_servers,
 from bot.schemas import Xserver
 from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
 from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_add, xacc_update,
-                                        xacc_delete, xquota_get, xquota_take, xquota_give,
+                                        xacc_release, xquota_get, xquota_take, xquota_give,
                                         xquota_pool_used, xquota_pool_total,
                                         xhist_mark, xhist_has_opened, xopen_log_add,
                                         POOL_MAIN, POOL_OPEN)
@@ -657,8 +657,9 @@ async def xs_del_confirm(_, call):
             if not gone:
                 return await editMessage(call, '❌ 注销失败：无法连接服务器，请稍后重试或联系管理员。',
                                          buttons=ikb([[('🔙 返回', f'xs:h:{_enc(sid)}')]]))
-        xacc_delete(sid, tg)
-        xquota_give(sid, a.pool or POOL_MAIN)
+        if not xacc_release(a, keep_grant=True):
+            return await editMessage(call, '❌ 本地记录清理失败，请稍后重试或联系管理员。',
+                                     buttons=ikb([[('🔙 返回', f'xs:h:{_enc(sid)}')]]))
         name = a.name
         xc = _xc_of(sid)
         if xc is not None:

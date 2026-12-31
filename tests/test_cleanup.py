@@ -111,3 +111,57 @@ def test_kick_disconnect_keeps_group_members(sync, disconnect, monkeypatch):
     msg = command("kick_not_emby")
     run(sync.kick_not_emby(None, msg))
     msg.chat.ban_member.assert_not_awaited()
+
+
+def expired_account(tg=10, us=0):
+    xs.xquota_ensure("s", 2)
+    assert xs.xquota_take("s", xs.POOL_OPEN)
+    assert xs.xacc_add("s", tg, f"ext{tg}", "x", None, None, datetime.now() - timedelta(days=1),
+                       pool=xs.POOL_OPEN, us=us)
+
+
+def test_expiry_keeps_unused_grant_and_releases_slot_once(jobs):
+    expired_account(us=7)
+    expired_account(tg=11)
+    xs.xacc_update("s", 11, ex=datetime.now() + timedelta(days=3))
+    task = jobs.load("scheduler/xserver_ex")
+    run(task.check_xserver_expired())
+    run(task.check_xserver_expired())
+    a = xs.xacc_get("s", 10)
+    assert a and a.us == 7 and a.lv == "d"
+    assert not any((a.embyid, a.name, a.pwd, a.pwd2, a.ex, a.cr, a.pool))
+    assert xs.xquota_get("s").used_open == 1
+    jobs.media.x_delete.assert_awaited_once_with("ext10")
+
+
+def test_expiry_does_not_delete_renewal_from_earlier_in_batch(jobs):
+    expired_account()
+    expired_account(tg=11)
+
+    async def renew_other(eid):
+        other = 11 if eid == "ext10" else 10
+        with Session.begin() as session:
+            xs.xs_renew_in_session(session, "s", other, 30)
+        return True
+
+    jobs.media.x_delete.side_effect = renew_other
+    run(jobs.load("scheduler/xserver_ex").check_xserver_expired())
+    assert jobs.media.x_delete.await_count == 1
+    assert xs.xquota_get("s").used_open == 1
+
+
+def test_expiry_quota_write_failure_keeps_local_account_for_retry(jobs):
+    expired_account()
+
+    def fail_quota_write(conn, cursor, statement, *args):
+        if statement.startswith("UPDATE xserver_quota"):
+            raise ConnectionError("db offline")
+
+    event.listen(engine, "before_cursor_execute", fail_quota_write)
+    try:
+        run(jobs.load("scheduler/xserver_ex").check_xserver_expired())
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_quota_write)
+    assert xs.xacc_get("s", 10) is not None
+    assert xs.xquota_get("s").used_open == 1
+    bot.bot.send_message.assert_not_awaited()

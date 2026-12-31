@@ -23,6 +23,7 @@ from pyrogram.types import CallbackQuery
 from pyrogram.helpers import ikb
 
 from bot import bot, prefixes, sakura_b, config, ranks, LOGGER, save_config
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import (callAnswer, editMessage, sendMessage,
                                        ask_return, deleteMessage)
@@ -31,8 +32,8 @@ from bot.func_helper.xserver import (get_service, enabled_servers,
                                      notify_xserver_deleted)
 from bot.sql_helper.sql_emby import sql_get_emby
 from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_all, xacc_update,
-                                        xacc_delete, xacc_grant, xquota_get,
-                                        xquota_set_total, xquota_give, xcode_add,
+                                        xacc_release, xacc_grant, xquota_get,
+                                        xquota_set_total, xcode_add,
                                         xcode_unused_of, xcode_list, xcode_days_of, xquota_pool_used,
                                         xquota_pool_total, POOL_MAIN, POOL_OPEN)
 from bot.modules.panel.xserver_panel import _enc, _dec, _xc_of
@@ -664,18 +665,23 @@ async def _xs_admin_extend(msg, args, sid):
     a = xacc_get_any(sid, _to_key(args[0]))
     if a is None or not a.embyid:
         return await _command_reply(msg, f'❌ `{sid}` 未找到已开通账号 `{args[0]}`')
-    svc = get_service(sid)
-    if a.lv != 'b':
-        if svc is None:
-            return await _command_reply(msg, '❌ 服务器未开放，无法解封并续期')
-        if not await svc.emby_change_policy(a.embyid, disable=False):
-            return await _command_reply(msg, '❌ 远端解封失败，续期已中止')
-    base = a.ex if (a.ex and a.ex > datetime.now()) else datetime.now()
-    new_ex = base + timedelta(days=days)
-    if not xacc_update(sid, a.tg, ex=new_ex, lv='b'):
-        if a.lv != 'b' and svc:
-            await svc.emby_change_policy(a.embyid, disable=True)
-        return await _command_reply(msg, '❌ 到期时间写入数据库失败，续期已中止')
+    async with get_user_lock(a.tg):
+        current = xacc_get(sid, a.tg)
+        if not current or current.embyid != a.embyid:
+            return await _command_reply(msg, '❌ 账号已变化，请重新查询')
+        a = current
+        svc = get_service(sid)
+        if a.lv != 'b':
+            if svc is None:
+                return await _command_reply(msg, '❌ 服务器未开放，无法解封并续期')
+            if not await svc.emby_change_policy(a.embyid, disable=False):
+                return await _command_reply(msg, '❌ 远端解封失败，续期已中止')
+        base = a.ex if (a.ex and a.ex > datetime.now()) else datetime.now()
+        new_ex = base + timedelta(days=days)
+        if not xacc_update(sid, a.tg, ex=new_ex, lv='b'):
+            if a.lv != 'b' and svc:
+                await svc.emby_change_policy(a.embyid, disable=True)
+            return await _command_reply(msg, '❌ 到期时间写入数据库失败，续期已中止')
     LOGGER.info(f'【xserver管理】{msg.from_user.id} 续期 {sid}/{a.name} +{days}天 -> {new_ex}')
     await _command_reply(msg, f'✅ `{a.name}` 已{"续期" if days > 0 else "调整"} {days} 天\n'
                               f'新到期：{new_ex}')
@@ -705,22 +711,24 @@ async def remove_xs_account(sid: str, a, operator_id: int):
     管理员删除体验服账号（/xsrm 与退款标记共用）：远端删号 → 删本地记录 → 按原池退名额 → 群通知 → 私聊用户。
     远端删不掉（且远端仍存在）时中止，不动本地记录。返回 (是否已删除, 给管理员的提示)。
     """
-    xc = _xc_of(sid)
-    svc = get_service(sid)
-    if a.embyid:
-        if svc is None:
-            return False, '❌ 服务器未开放，已中止删除，避免遗留远端账号'
-        deleted = await svc.x_delete(a.embyid)
-        if not deleted:
-            ok_u, uinfo = await svc.user(a.embyid)
-            gone = (not ok_u) and isinstance(uinfo, dict) and '资源不存在' in uinfo.get('error', '')
-            if not gone:
-                return False, '❌ 远端删除失败（服务器不通？），已中止'
-    if not xacc_delete(sid, a.tg):
-        return False, '❌ 本地记录删除失败，请重试'
+    async with get_user_lock(a.tg):
+        current = xacc_get(sid, a.tg)
+        if not current or current.embyid != a.embyid:
+            return False, '❌ 账号已变化，请重新查询'
+        xc = _xc_of(sid)
+        svc = get_service(sid)
+        if a.embyid:
+            if svc is None:
+                return False, '❌ 服务器未开放，已中止删除，避免遗留远端账号'
+            deleted = await svc.x_delete(a.embyid)
+            if not deleted:
+                ok_u, uinfo = await svc.user(a.embyid)
+                gone = (not ok_u) and isinstance(uinfo, dict) and '资源不存在' in uinfo.get('error', '')
+                if not gone:
+                    return False, '❌ 远端删除失败（服务器不通？），已中止'
+        if not xacc_release(a, keep_grant=False):
+            return False, '❌ 本地记录删除失败，请重试'
     pool = a.pool or POOL_MAIN
-    if a.embyid and not xquota_give(sid, pool):
-        LOGGER.warning(f'【xserver管理】删除 {sid}/{a.name} 后名额计数未减少：{pool}')
     name = a.name or str(a.tg)
     LOGGER.info(f'【xserver管理】{operator_id} 删除 {sid}/{name}，名额已退回{POOL_LABEL[pool]}')
     if a.embyid and xc is not None:
@@ -859,22 +867,21 @@ async def xs_admin_delete_ask(_, call):
 async def xs_admin_delete_cb(_, call):
     _, _, sid_hex, tg_s = call.data.split(':')
     sid, tg = _dec(sid_hex), int(tg_s)
-    a = xacc_get(sid, tg)
-    if not a or not a.embyid:
-        return await callAnswer(call, '❌ 无有效账号', True)
-    svc = get_service(sid)
-    if svc is None:
-        return await callAnswer(call, '⚠️ 服务器未开放', True)
-    deleted = await svc.x_delete(a.embyid)
-    if not deleted:
-        ok_u, uinfo = await svc.user(a.embyid)
-        gone = (not ok_u) and isinstance(uinfo, dict) and '资源不存在' in uinfo.get('error', '')
-        if not gone:
-            return await callAnswer(call, '❌ 远端删除失败，已中止', True)
-    if not xacc_delete(sid, tg):
-        return await callAnswer(call, '❌ 本地记录删除失败，请重试', True)
-    if not xquota_give(sid, a.pool or POOL_MAIN):
-        LOGGER.warning(f'【xserver管理】面板删除 {sid}/{a.name} 后名额计数未减少')
+    async with get_user_lock(tg):
+        a = xacc_get(sid, tg)
+        if not a or not a.embyid:
+            return await callAnswer(call, '❌ 无有效账号', True)
+        svc = get_service(sid)
+        if svc is None:
+            return await callAnswer(call, '⚠️ 服务器未开放', True)
+        deleted = await svc.x_delete(a.embyid)
+        if not deleted:
+            ok_u, uinfo = await svc.user(a.embyid)
+            gone = (not ok_u) and isinstance(uinfo, dict) and '资源不存在' in uinfo.get('error', '')
+            if not gone:
+                return await callAnswer(call, '❌ 远端删除失败，已中止', True)
+        if not xacc_release(a, keep_grant=False):
+            return await callAnswer(call, '❌ 本地记录删除失败，请重试', True)
     LOGGER.info(f'【xserver管理】{call.from_user.id} 面板删除 {sid}/{a.name}')
     xc = _xc_of(sid)
     if xc is not None:

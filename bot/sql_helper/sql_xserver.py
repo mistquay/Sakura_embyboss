@@ -294,8 +294,8 @@ def xacc_expired_rows(server_id: str, now: datetime):
         try:
             return session.query(XserverAccount).filter(
                 XserverAccount.server_id == server_id,
-                or_(XserverAccount.ex < now,
-                    XserverAccount.ex.is_(None) & XserverAccount.embyid.isnot(None)),
+                XserverAccount.embyid.isnot(None), XserverAccount.embyid != '',
+                or_(XserverAccount.ex < now, XserverAccount.ex.is_(None)),
             ).all()
         except Exception as e:
             LOGGER.error(f"【xserver】acc_expired_rows 失败 {server_id}: {e}")
@@ -347,6 +347,31 @@ def xacc_delete(server_id: str, tg: int) -> bool:
             LOGGER.error(f"【xserver】acc_delete 失败 {server_id}/{tg}: {e}")
             session.rollback()
             return False
+
+
+def xacc_release(account, *, keep_grant: bool) -> bool:
+    """只清理本次远端操作对应的账号，和原池退名额一起提交。管理员删除包含待用资格。"""
+    try:
+        with Session.begin() as session:
+            row = session.get(XserverAccount, (account.server_id, account.tg), with_for_update=True)
+            if row is None or row.embyid != account.embyid:
+                return False
+            if row.embyid:
+                _, used = _pool_cols(row.pool)
+                session.query(XserverQuota).filter(
+                    XserverQuota.server_id == row.server_id, used > 0
+                ).update({used: used - 1, XserverQuota.update_time: datetime.now()},
+                         synchronize_session=False)
+            if keep_grant and (row.us or 0) > 0:
+                row.embyid = row.name = row.pwd = row.pwd2 = None
+                row.cr = row.ex = row.pool = None
+                row.lv = 'd'
+            else:
+                session.delete(row)
+        return True
+    except Exception as exc:
+        LOGGER.error(f"【xserver】清理账号和回收名额失败：{type(exc).__name__}")
+        return False
 
 
 def xs_renew_ex(ex, lv, days: int, now: datetime) -> datetime:
