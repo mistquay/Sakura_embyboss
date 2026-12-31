@@ -11,7 +11,7 @@ xserver（扩展服务器/体验服）数据层 —— 与原有 emby/emby2/Rcod
 from datetime import datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import Column, String, DateTime, Integer, BigInteger, Index, or_
+from sqlalchemy import Column, String, DateTime, Integer, BigInteger, Index, or_, func
 
 from bot.sql_helper import Base, Session
 from bot import LOGGER
@@ -326,6 +326,15 @@ def xacc_all(server_id: str = None):
         except Exception as e:
             LOGGER.error(f"【xserver】acc_all 失败 {server_id}: {type(e).__name__}")
             return []
+
+
+def xacc_duplicate_ids(server_id: str):
+    """不同体验服可使用同一个 ID，同服重复绑定则不能判断要清理谁。"""
+    with Session() as session:
+        eid = XserverAccount.embyid
+        return {row[0] for row in session.query(eid).filter(
+            XserverAccount.server_id == server_id, eid.isnot(None), eid != ''
+        ).group_by(eid).having(func.count() > 1)}
 
 
 def xacc_expired_rows(server_id: str, now: datetime):

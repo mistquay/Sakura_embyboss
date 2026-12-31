@@ -42,6 +42,19 @@ def sql_managed_emby_ids():
         return {row[0] for row in rows if row[0]}
 
 
+def sql_media_bindings():
+    """定时任务一次读出绑定。多条 TG 记录或跨表重复的媒体 ID 标成 None。"""
+    from bot.sql_helper.sql_emby2 import Emby2
+
+    with Session() as session:
+        rows = (session.query(Emby.tg, Emby.embyid, Emby.lv, Emby2.embyid.label("unbound"))
+                .outerjoin(Emby2, Emby.embyid == Emby2.embyid).filter(emby_has_account()).all())
+    bindings = {}
+    for row in rows:
+        bindings[row.embyid] = None if row.unbound or row.embyid in bindings else row
+    return bindings
+
+
 def sql_add_emby(tg: int):
     """
     添加一条emby记录，如果tg已存在则忽略

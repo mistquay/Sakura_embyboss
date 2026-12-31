@@ -10,7 +10,8 @@ from bot import bot, group, LOGGER, _open, config
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.func_helper.utils import tem_deluser
-from bot.sql_helper.sql_emby import Emby, get_all_emby, sql_get_emby_by_tg, sql_update_emby, sql_spend_renewal_credit
+from bot.sql_helper.sql_emby import (Emby, get_all_emby, sql_get_emby_by_tg, sql_update_emby,
+                                     sql_spend_renewal_credit, sql_media_bindings)
 from bot.sql_helper.sql_emby2 import get_all_emby2, Emby2, sql_update_emby2
 
 
@@ -118,6 +119,11 @@ async def _check_frozen(c, ext, match):
 
 
 async def check_expired():
+    try:
+        bindings = sql_media_bindings()
+    except Exception as exc:
+        LOGGER.warning(f"【到期检测】读取绑定失败，跳过本轮：{type(exc).__name__}")
+        return
     ext = datetime.now() + timedelta(days=30)
     for level, check in (('b', _check_active), ('c', _check_frozen)):
         now = datetime.now()
@@ -125,6 +131,9 @@ async def check_expired():
         if rows is None:
             return LOGGER.warning('【到期检测】查询失败，跳过本轮')
         for candidate in rows:
+            binding = bindings.get(candidate.embyid)
+            if not binding or binding.tg != candidate.tg:
+                continue
             # 扫描和逐个执行之间可能已经续期、升白名单或换号，锁内重新核对。
             async with get_user_lock(candidate.tg):
                 user = sql_get_emby_by_tg(candidate.tg)
@@ -141,6 +150,8 @@ async def check_expired():
     if rseired is None:
         return LOGGER.info(f'【封禁检测】- emby2 无数据，跳过')
     for e in rseired:
+        if e.embyid in bindings:
+            continue
         async with get_user_lock(("emby2", e.embyid)):
             match = and_(Emby2.embyid == e.embyid, Emby2.ex == e.ex, Emby2.expired == 0, Emby2.lv == 'b')
             if not e.embyid or not get_all_emby2(match):

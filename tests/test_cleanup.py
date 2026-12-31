@@ -67,6 +67,18 @@ def test_cascade_confirmed_missing_still_deletes(jobs):
     assert xs.xacc_get("s", 10) is None
 
 
+@pytest.mark.parametrize("expired", [True, False])
+def test_trial_cleanup_skips_shared_media_id(jobs, expired):
+    now = datetime.now()
+    add_user(11, "main", "b")
+    for tg in (10, 11):
+        ex = now + timedelta(days=-1 if tg == 10 and expired else 1)
+        assert xs.xacc_add("s", tg, "shared", f"x{tg}", None, None, ex)
+    run(jobs.load("scheduler/xserver_ex").check_xserver_expired())
+    jobs.media.x_delete.assert_not_awaited()
+    assert len(xs.xacc_all("s")) == 2
+
+
 @pytest.mark.parametrize("failure", ["db", "media"])
 def test_partition_failure_retries_next_run(jobs, failure, request):
     add_user(10, "main", "b")
@@ -251,6 +263,20 @@ def expiry(jobs, monkeypatch):
     monkeypatch.setattr(bot._open, "exchange", False, raising=False)
     monkeypatch.setattr(bot._open, "tem", 2)
     return jobs.load("scheduler/check_ex")
+
+
+@pytest.mark.parametrize("other", ["bound", "unbound"])
+def test_expiry_skips_ambiguous_media_id(expiry, jobs, other):
+    old = datetime.now() - timedelta(days=10)
+    add_user(10, "shared", "c", old)
+    if other == "bound":
+        add_user(11, "shared", "a", old)
+    else:
+        assert sql_emby2.sql_add_emby2("shared", "second", old, old)
+    run(expiry.check_expired())
+    jobs.media.emby_del.assert_not_awaited()
+    jobs.media.emby_change_policy.assert_not_awaited()
+    assert get_user(10).embyid == "shared"
 
 
 @pytest.mark.parametrize("lv,us", [("b", 0), ("b", 30), ("c", 0), ("c", 30)])

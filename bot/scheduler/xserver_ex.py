@@ -17,7 +17,7 @@ from bot.func_helper.xserver import (enabled_servers, get_service,
                                      notify_xserver_deleted)
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
 from bot.sql_helper.sql_xserver import (xacc_all, xacc_get, xacc_release, xacc_expired_rows,
-                                        xacc_update, POOL_MAIN)
+                                        xacc_duplicate_ids, xacc_update, POOL_MAIN)
 
 
 async def _remote_delete(svc, a) -> bool:
@@ -62,7 +62,10 @@ async def _expire_pass(servers):
         if svc is None:
             continue
         rows = xacc_expired_rows(xc.id, now)
+        duplicates = xacc_duplicate_ids(xc.id) if rows else set()
         for candidate in rows:
+            if candidate.embyid in duplicates:
+                continue
             async with get_user_lock(candidate.tg):
                 a = xacc_get(xc.id, candidate.tg)
                 if not a or a.embyid != candidate.embyid or (a.ex and a.ex >= now):
@@ -78,8 +81,9 @@ async def _cascade_pass(servers):
         svc = get_service(xc.id)
         if svc is None:
             continue
+        duplicates = xacc_duplicate_ids(xc.id)
         for a in xacc_all(xc.id):
-            if not a.embyid:
+            if not a.embyid or a.embyid in duplicates:
                 continue  # 未开号的资格行
             if (a.pool or POOL_MAIN) != POOL_MAIN:
                 continue  # open 池体验用户与主服无关
