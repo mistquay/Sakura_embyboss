@@ -111,3 +111,11 @@ def test_manual_expiry_finishes_before_notifying(controls):
     msg = NS(command=["check_ex", "true"], reply=AsyncMock(return_value=NS(edit=notice)))
     run(controls.check_ex_admin(None, msg))
     assert events == ["done", "notice"]
+
+
+@pytest.mark.parametrize("result", [None, (0, 1), (1, 0)])
+def test_manual_sync_reports_unavailable_accounts(controls, result):
+    controls.sync_favorites = AsyncMock(return_value=result)
+    msg = NS(reply=AsyncMock())
+    run(controls.sync_favorites_admin(None, msg))
+    assert ("✅" in msg.reply.await_args.args[0]) == (result == (1, 0))

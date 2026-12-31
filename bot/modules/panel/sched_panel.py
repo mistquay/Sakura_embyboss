@@ -166,7 +166,12 @@ async def shou_dong_uplayrank(_, msg):
 async def sync_favorites_admin(_, msg):
     await deleteMessage(msg)
     await msg.reply("⭕ 正在同步用户收藏记录...")
-    await sync_favorites()
+    result = await sync_favorites()
+    if result is None:
+        return await msg.reply("⚠️ 读取账号列表失败，未同步收藏记录。")
+    synced, skipped = result
+    if skipped:
+        return await msg.reply(f"⚠️ 已同步 {synced} 个账号，跳过 {skipped} 个，请稍后重试。")
     await msg.reply("✅ 用户收藏记录同步完成")
 
 @bot.on_message(filters.command('restart', prefixes) & admins_on_filter)

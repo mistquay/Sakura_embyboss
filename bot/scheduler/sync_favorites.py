@@ -35,14 +35,21 @@ async def sync_favorites():
     """只替换完整收藏。读取媒体服期间有新事件的账号留到下一轮。"""
     LOGGER.info("开始同步用户Emby收藏记录...")
     users = get_all_emby(emby_has_account())
-    for user in users or []:
+    if users is None:
+        LOGGER.warning("读取收藏同步账号列表失败")
+        return None
+    synced = 0
+    for user in users:
         try:
             before = sql_favorite_snapshot(user.embyid)
             snapshot = await _fetch_snapshot(user.embyid)
             if snapshot is None:
                 LOGGER.warning("收藏列表不完整，保留原记录")
                 continue
-            sql_replace_favorites(user.embyid, user.name, snapshot, before)
+            if sql_replace_favorites(user.embyid, user.name, snapshot, before):
+                synced += 1
         except Exception as exc:
             LOGGER.error(f"同步收藏失败，跳过当前账号: {type(exc).__name__}")
-    LOGGER.info("Emby收藏记录同步完成")
+    skipped = len(users) - synced
+    LOGGER.info(f"Emby收藏记录同步完成，成功 {synced}，跳过 {skipped}")
+    return synced, skipped

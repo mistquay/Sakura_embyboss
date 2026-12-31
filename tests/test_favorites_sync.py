@@ -48,7 +48,7 @@ def test_favorites_replace_rolls_back_on_db_failure(favorites, jobs):
 
 def test_empty_favorites_list_is_a_valid_snapshot(favorites, jobs):
     jobs.media.get_favorite_items = AsyncMock(return_value={"Items": [], "TotalRecordCount": 0})
-    run(favorites.sync_favorites())
+    assert run(favorites.sync_favorites()) == (1, 0)
     assert sql_get_favorites("main") == []
 
 
@@ -119,6 +119,6 @@ def test_invalid_later_page_does_not_stop_other_accounts(favorites, jobs):
         return {"TotalRecordCount": 2, "Items": [{"Id": "partial", "Name": "partial"}]}
 
     jobs.media.get_favorite_items = AsyncMock(side_effect=page)
-    run(favorites.sync_favorites())
+    assert run(favorites.sync_favorites()) == (1, 1)
     assert [f.item_id for f in sql_get_favorites("main")] == ["old"]
     assert [f.item_id for f in sql_get_favorites("other")] == ["good"]

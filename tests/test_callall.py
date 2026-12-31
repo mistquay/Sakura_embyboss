@@ -12,6 +12,7 @@ import pytest
 from pyrogram.errors import FloodWait
 
 import bot
+from bot.sql_helper import sql_favorites  # noqa: F401  建库前注册同步收藏所需的表
 from conftest import add_user, run
 
 bot.bot_photo = "photo"
@@ -178,8 +179,9 @@ def test_sync_favorites_only_queries_account_holders(users, monkeypatch):
     monkeypatch.setitem(sys.modules, "bot.func_helper.emby", fake_emby_mod)
     monkeypatch.delitem(sys.modules, "bot.scheduler.sync_favorites", raising=False)
     sf = importlib.import_module("bot.scheduler.sync_favorites")
-    run(sf.sync_favorites())
+    result = run(sf.sync_favorites())
     assert sorted(asked) == sorted(f"emby-{tg}" for tg in WITH_ACCOUNT)
+    assert result == (0, len(WITH_ACCOUNT))
 
 
 def test_no_python_none_check_in_query_conditions():
