@@ -230,6 +230,12 @@ def set_qr_message(out_trade_no: str, chat_id: int, message_id: int) -> bool:
                           chat_id=chat_id, qr_message_id=message_id)
 
 
+def remember_qr_for_cleanup(out_trade_no: str, chat_id: int, message_id: int) -> bool:
+    """付款或关单先于 Telegram 回包时，补记待撤回消息，不覆盖已有的消息。"""
+    return _simple_update(out_trade_no, "补记待撤回二维码", PayOrder.qr_message_id.is_(None),
+                          chat_id=chat_id, qr_message_id=message_id)
+
+
 def clear_qr_message(out_trade_no: str, message_id: int) -> bool:
     """只清掉仍指向 message_id 的记录，避免把刚发出的新二维码记录清掉。"""
     return _simple_update(out_trade_no, "清除二维码消息", PayOrder.qr_message_id == message_id, qr_message_id=None)

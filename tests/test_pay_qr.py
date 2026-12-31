@@ -169,6 +169,38 @@ def test_close_while_sending_never_leaves_live_qr(db, order, during_send):
     assert db.order.get_order(order.out_trade_no).qr_message_id != 4321
 
 
+@pytest.mark.parametrize("closed", ["cancelled", "paid"])
+def test_inflight_qr_survives_failed_retirement_for_next_reconcile(db, order, gateway, closed):
+    from bot.payments import reconcile, service
+
+    class ClosingClient(FakeClient):
+        async def send_photo(self, *args, **kwargs):
+            if closed == "cancelled":
+                assert db.order.close_order(order.out_trade_no, closed)
+            else:
+                assert await service.handle_paid(order.out_trade_no, "T1", order.amount, "wxpay", {},
+                                                 service.SOURCE_NOTIFY) == service.RESULT_PAID
+            self.delete = 0
+            return await super().send_photo(*args, **kwargs)
+
+    client = ClosingClient(media_exc=ConnectionError(), caption_exc=ConnectionError())
+    old = use(client)
+    previous = service.set_qr_retirer(qr_messages.retire_order_qr)
+    try:
+        result = CreateResult(trade_no="T1", kind="payurl", value="https://pay.example.com/1")
+        assert run(qr_messages.send_or_replace_qr(
+            400, order, result, datetime.now() + timedelta(minutes=5), True)) is None
+        assert db.order.get_order(order.out_trade_no).qr_message_id == 4321
+        client.delete = 1
+        client.calls.clear()
+        run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=3)))
+        assert client.calls == [("delete", 400, 4321)]
+        assert db.order.get_order(order.out_trade_no).qr_message_id is None
+    finally:
+        service.set_qr_retirer(previous)
+        qr_messages.set_client_getter(old)
+
+
 def test_two_replacements_of_same_snapshot_retire_intermediate_qr(db, order):
     import asyncio
 

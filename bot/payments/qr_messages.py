@@ -159,6 +159,8 @@ async def send_order_qr(chat_id: int, order: PayOrder, result: CreateResult, exp
     expired = datetime.now() >= expire_at
     if not saved or expired:
         # 发送期间超时、已到账、关单或写入失败。先记消息编号，超时撤回失败仍可在关单时重试。
+        if not saved:
+            await asyncio.to_thread(sql_pay_order.remember_qr_for_cleanup, order.out_trade_no, chat_id, message_id)
         sent = PayOrder(out_trade_no=order.out_trade_no, pay_channel=order.pay_channel,
                         chat_id=chat_id, qr_message_id=message_id)
         await retire_order_qr(sent, "expired" if expired else "inactive")
