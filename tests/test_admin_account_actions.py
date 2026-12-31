@@ -107,3 +107,29 @@ def test_kk_failed_database_cleanup_does_not_release_slot(panel):
     run(panel.kk.close_emby(None, call))
     assert panel.media.deleted == [UUID]
     panel.kk.tem_deluser.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["before", "after", "unknown"])
+def test_unbound_creation_confirms_database_write_before_reporting_success(panel, monkeypatch, failure):
+    from datetime import datetime
+    from bot.sql_helper import Session
+    original = Session.class_.commit
+
+    def disconnect(session):
+        if failure != "before":
+            original(session)
+        if failure == "unknown":
+            monkeypatch.setattr(Session.class_, "get", Mock(side_effect=ConnectionError))
+        raise ConnectionError
+
+    panel.media.emby_create = AsyncMock(return_value=("new", "", datetime.now()))
+    panel.media.emby_del = AsyncMock(return_value=True)
+    msg = NS(from_user=panel.owner, command=["ucr", "test", "7"], reply=AsyncMock())
+    monkeypatch.setattr(Session.class_, "commit", disconnect)
+    run(panel.env.cr.login_account(None, msg))
+    message = msg.reply.return_value.edit.await_args.args[0]
+    assert ("成功创建" in message) == (failure == "after")
+    if failure == "before":
+        panel.media.emby_del.assert_awaited_once_with(emby_id="new")
+    else:
+        panel.media.emby_del.assert_not_awaited()

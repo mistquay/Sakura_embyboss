@@ -38,7 +38,12 @@ async def login_account(_, msg):
             LOGGER.error("【创建非tg账户】未知错误，检查是否重复id %s 或 emby状态" % name)
         else:
             embyid, pwd, ex = result
-            sql_add_emby2(embyid=embyid, name=name, cr=datetime.now(), ex=ex, pwd=pwd, pwd2=pwd)
+            saved = sql_add_emby2(embyid=embyid, name=name, cr=datetime.now(), ex=ex, pwd=pwd, pwd2=pwd)
+            if not saved:
+                if saved is False and await emby.emby_del(emby_id=embyid):
+                    return await send.edit("⚠️ 新账户未能写入数据库，已撤销本次创建。")
+                LOGGER.error(f"【创建非tg账户】创建结果需人工核实，媒体账号 ID={embyid}")
+                return await send.edit("⚠️ 未能确认账户写入结果，请核对媒体服和数据库。")
             await send.edit(
                 f'**🎉 成功创建有效期{days}天 #{name}\n\n'
                 f'• 用户名称 | `{name}`\n'

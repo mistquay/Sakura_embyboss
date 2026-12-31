@@ -19,15 +19,27 @@ class Emby2(Base):
 
 def sql_add_emby2(embyid, name, cr, ex, pwd='5210', pwd2='1234', lv='b', expired=0):
     """
-    添加一条emby记录，如果tg已存在则忽略
+    新增未绑定账号。True 表示已写入，False 表示已确认未写入，None 表示需人工核对。
     """
     with Session() as session:
         try:
             emby = Emby2(embyid=embyid, name=name, pwd=pwd, pwd2=pwd2, lv=lv, cr=cr, ex=ex, expired=expired)
             session.add(emby)
             session.commit()
-        except:
-            pass
+            return True
+        except Exception:
+            session.rollback()
+    # 回包中断时用新事务复核，不能直接删除刚创建的媒体账号。
+    try:
+        with Session() as session:
+            saved = session.get(Emby2, embyid, with_for_update=True)
+            if saved is None:
+                return False
+            if saved.name == name and saved.ex and ex and abs((saved.ex - ex).total_seconds()) < 1:
+                return True
+            return None
+    except Exception:
+        return None
 
 
 def sql_get_emby2(name, *, raise_on_error=False):
