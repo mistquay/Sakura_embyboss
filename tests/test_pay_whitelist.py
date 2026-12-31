@@ -415,7 +415,7 @@ def test_paid_whitelist_notice_has_no_logo(db, pay, gateway, fulfiller, group_me
 def test_original_whitelist_notices_untouched():
     """白名单码、兑换商店、/prouser 原来的群提示不动。"""
     src = (ROOT / "bot" / "modules" / "panel" / "member_panel.py").read_text(encoding="utf-8")
-    assert "今日晋升，{ranks[\"logo\"]}白名单" in src
+    assert "今日晋升，{ranks.logo}白名单" in src
 
 
 # ---------- 体验服（与原体验服码逐字一致） ----------

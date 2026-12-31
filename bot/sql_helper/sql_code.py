@@ -26,10 +26,19 @@ class Code(Base):
     used = Column(BigInteger, nullable=True)
     usedtime = Column(DateTime, nullable=True)
 
-def sql_add_code(code_list: list, tg: int, us: int):
-    """批量添加记录，如果code已存在则忽略"""
+def sql_add_code(code_list: list, tg: int, us: int, *, cost=None, invite_lv=None):
+    """积分兑换时，按当前余额扣款和写入整批兑换码一起提交。"""
     with Session() as session:
         try:
+            if cost is not None:
+                from bot.sql_helper.sql_emby import Emby
+                if not code_list or cost < 0:
+                    return False
+                charged = session.query(Emby).filter(
+                    Emby.tg == tg, Emby.lv <= invite_lv, Emby.iv >= cost
+                ).update({Emby.iv: Emby.iv - cost}, synchronize_session=False)
+                if charged != 1:
+                    return False
             code_list = [Code(code=c, tg=tg, us=us) for c in code_list]
             session.add_all(code_list)
             session.commit()

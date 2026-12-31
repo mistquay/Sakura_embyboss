@@ -31,7 +31,7 @@ from bot.modules.commands.partition_code import _redeem_partition_code
 from bot.modules.commands.exchange import rgs_code
 from bot.modules.commands.xserver_code import xs_redeem_code
 from bot.sql_helper.sql_code import sql_count_c_code
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_update_emby, sql_exchange_level, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2
 
 # 自助删号只对验证时展示的账号和消息生效。
@@ -691,11 +691,23 @@ async def do_store_reborn(_, call):
         if m is False:
             return
 
-        elif m.text == '/cancel':
+        elif m.text != '/ok':
             await asyncio.gather(m.delete(), do_store(_, call))
         else:
-            sql_update_emby(Emby.tg == call.from_user.id, iv=e.iv - _open.exchange_cost, lv='b')
-            await emby.emby_change_policy(emby_id=e.embyid)
+            async with get_user_lock(e.tg):
+                current = sql_get_emby_by_tg(e.tg)
+                if (not current or current.embyid != e.embyid or current.lv != 'c'
+                        or current.iv < _open.exchange_cost or not schedall.low_activity):
+                    error = '⚠️ 账户或积分状态已变化，请重新确认。'
+                elif not await emby.emby_change_policy(emby_id=e.embyid):
+                    error = '⚠️ 暂时无法恢复播放，未扣积分，请稍后重试。'
+                elif not sql_exchange_level(e.tg, e.embyid, 'c', 'b', _open.exchange_cost):
+                    error = '⚠️ 账户状态未能同步，请联系管理员核对。'
+                    LOGGER.error(f'【兑换解封】媒体服已恢复，写库未确认 tg={e.tg}')
+                else:
+                    error = None
+            if error:
+                return await asyncio.gather(m.delete(), do_store(_, call), sendMessage(call, error))
             LOGGER.info(f'【兑换解封】- {call.from_user.id} 已花费 {_open.exchange_cost}{sakura_b},解除封禁')
             await asyncio.gather(m.delete(), do_store(_, call),
                                  sendMessage(call, '解封成功<(￣︶￣)↗[GO!]\n此消息将在20s后自焚', timer=20))
@@ -719,12 +731,15 @@ async def do_store_whitelist(_, call):
             return await callAnswer(call,
                                     f'🏪 兑换规则：\n当前兑换白名单需要 {_open.whitelist_cost} {sakura_b}，已有白名单无法再次消费。勉励',
                                     True)
+        async with get_user_lock(e.tg):
+            exchanged = sql_exchange_level(e.tg, e.embyid, e.lv, 'a', _open.whitelist_cost)
+        if not exchanged:
+            return await callAnswer(call, '⚠️ 兑换未确认，请核对账户和积分。', True)
         await callAnswer(call, f'🏪 您已满足 {_open.whitelist_cost} {sakura_b}要求', True)
-        sql_update_emby(Emby.tg == call.from_user.id, lv='a', iv=e.iv - _open.whitelist_cost)
         send = await call.message.edit(f'**{random.choice(Yulv.load_yulv().wh_msg)}**\n\n'
-                                       f'🎉 恭喜[{call.from_user.first_name}](tg://user?id={call.from_user.id}) 今日晋升，{ranks["logo"]}白名单')
+                                       f'🎉 恭喜[{call.from_user.first_name}](tg://user?id={call.from_user.id}) 今日晋升，{ranks.logo}白名单')
         await send.forward(group[0])
-        LOGGER.info(f'【兑换白名单】- {call.from_user.id} 已花费 9999{sakura_b}，晋升白名单')
+        LOGGER.info(f'【兑换白名单】- {call.from_user.id} 已花费 {_open.whitelist_cost}{sakura_b}，晋升白名单')
     else:
         await callAnswer(call, '❌ 管理员未开启此兑换', True)
 
@@ -760,9 +775,16 @@ async def do_store_invite(_, call):
             return await asyncio.gather(content.delete(), do_store(_, call))
         try:
             times, count, method = content.text.split()
+            if times not in ('mon', 'sea', 'half', 'year') or method not in ('link', 'code'):
+                raise ValueError
             days = getattr(ExDate(), times)
             count = int(count)
+            if count < 1:
+                raise ValueError
             cost = math.floor((days * count / 30) * _open.invite_cost)
+            e = sql_get_emby_by_tg(call.from_user.id)
+            if not e or not _open.invite or e.lv > _open.invite_lv:
+                return await editMessage(call, '⚠️ 账户状态已变化，请重新确认。')
             if e.iv < cost:
                 return await asyncio.gather(content.delete(),
                                             sendMessage(call,
@@ -775,10 +797,10 @@ async def do_store_invite(_, call):
                                         do_store(_, call),
                                         content.delete())
         else:
-            sql_update_emby(Emby.tg == call.from_user.id, iv=e.iv - cost)
-            links = await cr_link_one(call.from_user.id, days, count, days, method)
+            async with get_user_lock(e.tg):
+                links = await cr_link_one(e.tg, days, count, days, method, cost=cost, invite_lv=_open.invite_lv)
             if links is None:
-                return await editMessage(call, '⚠️ 数据库插入失败，请检查数据库')
+                return await editMessage(call, '⚠️ 兑换未确认，请核对积分和注册码记录。')
             links = f"🎯 {bot_name}已为您生成了 **{days}天** 注册码 {count} 个\n\n" + links
             chunks = [links[i:i + 4096] for i in range(0, len(links), 4096)]
             for chunk in chunks:

@@ -74,6 +74,18 @@ def sql_delete_emby_by_tg(tg):
             session.rollback()
             return False
 
+def sql_exchange_level(tg, embyid, old_lv, new_lv, cost):
+    """确认窗口内余额、账户或等级可能改变，按当前状态一次性扣款和变更等级。"""
+    try:
+        with Session.begin() as session:
+            return session.query(Emby).filter(
+                Emby.tg == tg, Emby.embyid == embyid, Emby.lv == old_lv, Emby.iv >= cost
+            ).update({Emby.iv: Emby.iv - cost, Emby.lv: new_lv}, synchronize_session=False) == 1
+    except Exception as exc:
+        LOGGER.error(f"积分兑换写库失败 tg={tg}: {type(exc).__name__}")
+        return False
+
+
 def sql_clear_emby_iv():
     """
     清除所有emby的iv
