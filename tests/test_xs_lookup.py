@@ -212,8 +212,6 @@ def test_open_log_and_source_labels(xs):
     # 兑换码资格、还没开号
     xcode_add(["L-test-XREG_abcdefghij"], SID, 1, 7, "reg")
     assert xcode_redeem("L-test-XREG_abcdefghij", 903)[0]
-    from bot.sql_helper.sql_xserver import xacc_grant
-    xacc_grant(SID, 903, 7)
     rows = {r.tg: r for r in xs_lookup.server_rows(SID)}
     assert rows[901].source.long == "积分兑换" and not rows[901].source.inferred
     assert rows[902].source.long == "管理员发放" and not rows[902].source.inferred

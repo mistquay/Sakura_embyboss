@@ -500,41 +500,28 @@ def xcode_reg_used_by(server_id: str, tg: int):
 
 
 def xcode_redeem(code: str, tg: int):
-    """原子兑换：条件 UPDATE WHERE used IS NULL，rowcount=1 才算抢到。
-    :return: ok, server_id, days
-    """
-    with Session() as session:
-        try:
+    """同一事务占码和入账。返回 (入账类别, 服务器, 天数, 累计资格或到期时间)。"""
+    try:
+        with Session.begin() as session:
             cnt = session.query(XserverCode).filter(
                 XserverCode.code == code,
                 XserverCode.used.is_(None),
             ).update({XserverCode.used: tg, XserverCode.usedtime: datetime.now()},
                      synchronize_session=False)
             if cnt != 1:
-                return False, None, 0
-            session.commit()
-            row = session.query(XserverCode).filter(XserverCode.code == code).first()
-            return True, row.server_id, int(row.us or 0)
-        except Exception as e:
-            LOGGER.error(f"【xserver】code_redeem 失败: {type(e).__name__}")
-            session.rollback()
-            return False, None, 0
-
-def xcode_restore(code: str, tg: int) -> bool:
-    """入账失败时归还刚被该用户占用的注册码。"""
-    with Session() as session:
-        try:
-            cnt = session.query(XserverCode).filter(
-                XserverCode.code == code,
-                XserverCode.used == tg,
-            ).update({XserverCode.used: None, XserverCode.usedtime: None},
-                     synchronize_session=False)
-            session.commit()
-            return cnt == 1
-        except Exception as e:
-            LOGGER.error(f"【xserver】code_restore 失败: {type(e).__name__}")
-            session.rollback()
-            return False
+                return None, None, 0, None
+            row = session.get(XserverCode, code)
+            sid, days = row.server_id, int(row.us or 0)
+            if '-XREG_' in code:
+                total = xs_grant_in_session(session, sid, tg, days)
+                session.flush()
+                account = session.get(XserverAccount, (sid, tg))
+                return ('saved' if account.embyid else 'granted'), sid, days, total
+            action, value = xs_renew_in_session(session, sid, tg, days)
+            return action, sid, days, value
+    except Exception as exc:
+        LOGGER.error(f"【xserver】code_redeem 失败: {type(exc).__name__}")
+        return None, None, 0, None
 
 
 def xcode_unused_of(server_id: str, kind: str = 'reg'):

@@ -812,17 +812,43 @@ class CodeTests(unittest.TestCase):
         self.assertEqual(int(sx.xacc_get("test", 671).us), 12)
         self.assertTrue(all(sx.xcode_get(code).used == 671 for code in codes))
 
+    def test_disconnect_after_claim_cannot_consume_code_without_credit(self):
+        from sqlalchemy import event
+        for kind, marker in (("reg", "XREG"), ("renew", "XRNV")):
+            with self.subTest(kind=kind):
+                setup_server()
+                add_main(672, embyid=None, lv="d")
+                code = f"T-test-{marker}_offline"
+                self.assertTrue(sx.xcode_add([code], "test", 1, 7, kind))
+                engine = sx.Session.kw["bind"]
+                claimed = False
+
+                def disconnect(conn, cursor, statement, *args):
+                    nonlocal claimed
+                    if claimed:
+                        raise ConnectionError
+                    if statement.startswith("UPDATE xserver_code"):
+                        claimed = True
+
+                event.listen(engine, "before_cursor_execute", disconnect)
+                try:
+                    self.assertTrue(run(xcode.xs_redeem_code(FakeMsg(672), code)))
+                finally:
+                    event.remove(engine, "before_cursor_execute", disconnect)
+                self.assertTrue(claimed)
+                self.assertIsNone(sx.xcode_get(code).used)
+                self.assertIsNone(sx.xacc_get("test", 672))
+                self.assertTrue(run(xcode.xs_redeem_code(FakeMsg(672), code)))
+                self.assertEqual(sx.xacc_get("test", 672).us, 7)
+
     def test_credit_failure_restores_code(self):
         setup_server()
         add_main(667, name="ida", embyid=None, lv="d")
         code = "T-test-XREG_restore"
         sx.xcode_add([code], "test", 1, 7, "reg")
-        original_grant = xcode.xacc_grant
-        xcode.xacc_grant = lambda *args, **kwargs: False
-        try:
+        from unittest.mock import patch
+        with patch.object(sx, "xs_grant_in_session", side_effect=ConnectionError):
             handled = run(xcode.xs_redeem_code(FakeMsg(667), code))
-        finally:
-            xcode.xacc_grant = original_grant
 
         self.assertTrue(handled)
         self.assertIsNone(sx.xcode_get(code).used)

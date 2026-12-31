@@ -11,9 +11,7 @@ start.py 的分发判定是 `u in f'{ranks.logo}'`，码内含 LOGO 故天然可
 from bot import LOGGER
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.msg_utils import sendMessage
-from bot.sql_helper.sql_xserver import (xcode_get, xcode_redeem, xcode_restore,
-                                        xcode_reg_used_by, xacc_get, xacc_update,
-                                        xacc_grant, xs_renew_ex)
+from bot.sql_helper.sql_xserver import xcode_get, xcode_redeem, xcode_reg_used_by
 
 XREG_MARK = '-XREG_'
 XRNV_MARK = '-XRNV_'
@@ -52,45 +50,29 @@ async def xs_redeem_code(msg, code: str) -> bool:
             )
             return True
 
-        ok, server_id, days = xcode_redeem(code, tg)
-        if not ok:
+        action, server_id, days, value = xcode_redeem(code, tg)
+        if not action:
             current = xcode_get(code)
             if current and current.used:
                 return await _fail(msg, code, f'此 `{code}` \n体验服码已被使用，'
                                               f'是 [{current.used}](tg://user?id={current.used}) 的形状了喔')
+            if current:
+                return await _fail(msg, code, '⚠️ 体验服资格入账失败，注册码未消耗，请稍后重试。')
             return await _fail(msg, code, '⚠️ 兑换失败，请稍后重试。')
 
-        if XREG_MARK in code:
-            a = xacc_get(server_id, tg)
-            if a and a.embyid:
-                # 已有体验号 → 资格入账，留作下次开号使用
-                total_days = int(a.us or 0) + days
-                if not xacc_update(server_id, tg, us=total_days):
-                    return await _credit_failed(msg, code, tg)
-                await sendMessage(msg, f'🎉 你在 `{server_id}` 已有体验账号，'
-                                       f'本码 {days} 天资格已入账（累计 {total_days} 天），'
-                                       f'下次开号时优先使用。')
-            else:
-                if not xacc_grant(server_id, tg, days):
-                    return await _credit_failed(msg, code, tg)
-                await sendMessage(msg, f'🎉 已获得体验服 `{server_id}` **开号资格 {days} 天**！\n'
-                                       f'前往【🧪 体验服开号】使用，用户名将自动加前缀。')
+        if action == 'saved':
+            await sendMessage(msg, f'🎉 你在 `{server_id}` 已有体验账号，'
+                                   f'本码 {days} 天资格已入账（累计 {value} 天），'
+                                   f'下次开号时优先使用。')
+        elif action == 'renewed':
+            await sendMessage(msg, f'🎊 `{server_id}` 体验号已续期 {days} 天\n'
+                                   f'新到期时间：{value}')
+        elif XREG_MARK in code:
+            await sendMessage(msg, f'🎉 已获得体验服 `{server_id}` **开号资格 {days} 天**！\n'
+                                   f'前往【🧪 体验服开号】使用，用户名将自动加前缀。')
         else:
-            a = xacc_get(server_id, tg)
-            if not a or not a.embyid:
-                # 续期码但没有可续的号：转为资格，不让码作废
-                if not xacc_grant(server_id, tg, days):
-                    return await _credit_failed(msg, code, tg)
-                await sendMessage(msg, f'🔔 你没有 `{server_id}` 的体验账号，'
-                                       f'该续期码 {days} 天已转为**开号资格**。')
-            else:
-                from datetime import datetime
-                # 续期规则与付费体验服续期共用 sql_xserver.xs_renew_ex
-                new_ex = xs_renew_ex(a.ex, a.lv, days, datetime.now())
-                if not xacc_update(server_id, tg, ex=new_ex):
-                    return await _credit_failed(msg, code, tg)
-                await sendMessage(msg, f'🎊 `{server_id}` 体验号已续期 {days} 天\n'
-                                       f'新到期时间：{new_ex}')
+            await sendMessage(msg, f'🔔 你没有 `{server_id}` 的体验账号，'
+                                   f'该续期码 {days} 天已转为**开号资格**。')
         masked = code[:-7] + '░' * 7
         LOGGER.info(f'【xserver码】兑换成功 tg={tg} server={server_id}')
         try:  # TG 资料快照（管理员查人用），失败不影响兑换
@@ -101,15 +83,6 @@ async def xs_redeem_code(msg, code: str) -> bool:
         await sendMessage(msg, f'· 🧪 体验服码使用 - [{msg.from_user.first_name}]'
                               f'(tg://user?id={tg}) 使用了 {masked}', send=True)
         return True
-
-
-async def _credit_failed(msg, code: str, tg: int) -> bool:
-    restored = xcode_restore(code, tg)
-    LOGGER.error(f'【xserver码】入账失败 tg={tg}, restored={restored}')
-    text = ('⚠️ 体验服资格入账失败，注册码未消耗，请稍后重试。' if restored else
-            '❌ 体验服资格入账失败且注册码状态回滚失败，请联系管理员处理。')
-    await sendMessage(msg, text, timer=60)
-    return True
 
 
 async def _fail(msg, code, text):
