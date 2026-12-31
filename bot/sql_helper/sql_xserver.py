@@ -192,7 +192,7 @@ def xquota_ensure(server_id: str, total_seed: int, open_seed=None) -> bool:
                 session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"【xserver】quota_ensure 失败 {server_id}: {e}")
+            LOGGER.error(f"【xserver】quota_ensure 失败 {server_id}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -216,7 +216,7 @@ def xquota_set_total(server_id: str, total: int, pool: str = POOL_MAIN) -> bool:
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"【xserver】quota_set_total 失败 {server_id}: {e}")
+            LOGGER.error(f"【xserver】quota_set_total 失败 {server_id}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -236,7 +236,7 @@ def xquota_take(server_id: str, pool: str = POOL_MAIN) -> bool:
             session.commit()
             return cnt == 1
         except Exception as e:
-            LOGGER.error(f"【xserver】quota_take 失败 {server_id}/{pool}: {e}")
+            LOGGER.error(f"【xserver】quota_take 失败 {server_id}/{pool}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -255,7 +255,7 @@ def xquota_give(server_id: str, pool: str = POOL_MAIN) -> bool:
             session.commit()
             return cnt == 1
         except Exception as e:
-            LOGGER.error(f"【xserver】quota_give 失败 {server_id}/{pool}: {e}")
+            LOGGER.error(f"【xserver】quota_give 失败 {server_id}/{pool}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -266,7 +266,7 @@ def xquota_get(server_id: str):
         try:
             return session.query(XserverQuota).filter(XserverQuota.server_id == server_id).first()
         except Exception as e:
-            LOGGER.error(f"【xserver】quota_get 失败 {server_id}: {e}")
+            LOGGER.error(f"【xserver】quota_get 失败 {server_id}: {type(e).__name__}")
             return None
 
 
@@ -317,7 +317,7 @@ def xacc_all(server_id: str = None):
                 q = q.filter(XserverAccount.server_id == server_id)
             return q.all()
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_all 失败 {server_id}: {e}")
+            LOGGER.error(f"【xserver】acc_all 失败 {server_id}: {type(e).__name__}")
             return []
 
 
@@ -331,7 +331,7 @@ def xacc_expired_rows(server_id: str, now: datetime):
                 or_(XserverAccount.ex < now, XserverAccount.ex.is_(None)),
             ).all()
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_expired_rows 失败 {server_id}: {e}")
+            LOGGER.error(f"【xserver】acc_expired_rows 失败 {server_id}: {type(e).__name__}")
             return []
 
 
@@ -377,7 +377,7 @@ def xacc_delete(server_id: str, tg: int) -> bool:
             session.commit()
             return cnt > 0
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_delete 失败 {server_id}/{tg}: {e}")
+            LOGGER.error(f"【xserver】acc_delete 失败 {server_id}/{tg}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -455,7 +455,7 @@ def xacc_grant(server_id: str, tg: int, days: int) -> bool:
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_grant 失败 {server_id}/{tg}: {e}")
+            LOGGER.error(f"【xserver】acc_grant 失败 {server_id}/{tg}: {type(e).__name__}")
             session.rollback()
             return False
 

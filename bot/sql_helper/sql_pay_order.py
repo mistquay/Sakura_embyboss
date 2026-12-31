@@ -130,7 +130,7 @@ def create_order(tg: int, product_id: int, action: str, pay_channel: Optional[st
                 LOGGER.warning(f"创建订单主键冲突，重试: {type(e).__name__}")
             except Exception as e:
                 session.rollback()
-                LOGGER.error(f"创建订单失败 tg={tg} product={product_id}: {type(e).__name__}: {e}")
+                LOGGER.error(f"创建订单失败 tg={tg} product={product_id}: {type(e).__name__}")
                 return CREATE_ERROR, None
     return CREATE_ERROR, None
 
@@ -275,7 +275,7 @@ def close_order(out_trade_no: str, to_status: str, operator_tg: Optional[int] = 
             return True
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"关单失败 out_trade_no={out_trade_no} -> {to_status}: {type(e).__name__}: {e}")
+            LOGGER.error(f"关单失败 out_trade_no={out_trade_no} -> {to_status}: {type(e).__name__}")
             return False
 
 
@@ -391,7 +391,7 @@ def reset_for_retry(out_trade_no: str) -> str:
             return "ok"
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"重置开通失败 out_trade_no={out_trade_no}: {type(e).__name__}: {e}")
+            LOGGER.error(f"重置开通失败 out_trade_no={out_trade_no}: {type(e).__name__}")
             return "error"
 
 

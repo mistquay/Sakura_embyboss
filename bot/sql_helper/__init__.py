@@ -70,7 +70,7 @@ def run_migrations():
         alembic_command.upgrade(config, "head")
         LOGGER.info("数据库迁移完成，当前已升级到最新版本")
     except Exception as e:
-        LOGGER.error(f"数据库自动迁移失败: {e}")
+        LOGGER.error(f"数据库自动迁移失败: {type(e).__name__}")
         raise
     finally:
         os.environ.pop(_MIGRATION_GUARD_ENV, None)

@@ -1,3 +1,4 @@
+from bot import LOGGER
 from bot.sql_helper import Base, Session
 from sqlalchemy import Column, String, DateTime, Integer
 from sqlalchemy import or_
@@ -102,7 +103,7 @@ def sql_delete_emby2(embyid):
                     return True
                 except Exception as e:
                     # 记录错误信息
-                    print(e)
+                    LOGGER.error(f"清理未绑定账号失败：{type(e).__name__}")
                     # 回滚事务
                     session.rollback()
                     return False
@@ -110,7 +111,7 @@ def sql_delete_emby2(embyid):
                 return None
         except Exception as e:
             # 记录错误信息
-            print(e)
+            LOGGER.error(f"清理未绑定账号失败：{type(e).__name__}")
             return False
 def sql_delete_emby2_by_name(name):
     """
@@ -127,5 +128,5 @@ def sql_delete_emby2_by_name(name):
                 return False
         except Exception as e:
             # 记录错误信息
-            print(e)
+            LOGGER.error(f"清理未绑定账号失败：{type(e).__name__}")
             return False

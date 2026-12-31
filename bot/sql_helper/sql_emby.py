@@ -70,7 +70,7 @@ def sql_delete_emby_by_tg(tg):
                 LOGGER.info(f"数据库记录不存在 {tg}")
                 return False
         except Exception as e:
-            LOGGER.error(f"删除数据库记录时发生异常 {e}")
+            LOGGER.error(f"删除数据库记录时发生异常 {type(e).__name__}")
             session.rollback()
             return False
 
@@ -127,7 +127,7 @@ def sql_clear_emby_iv():
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"清除所有emby的iv时发生异常 {e}")
+            LOGGER.error(f"清除所有emby的iv时发生异常 {type(e).__name__}")
             return False
 
 def sql_delete_emby(tg=None, embyid=None, name=None):
@@ -165,14 +165,14 @@ def sql_delete_emby(tg=None, embyid=None, name=None):
                     LOGGER.info(f"成功删除数据库记录: tg={tg}, embyid={embyid}, name={name}")
                     return True
                 except Exception as e:
-                    LOGGER.error(f"删除数据库记录时提交事务失败 {e}")
+                    LOGGER.error(f"删除数据库记录时提交事务失败 {type(e).__name__}")
                     session.rollback()
                     return False
             else:
                 LOGGER.info(f"数据库记录不存在: tg={tg}, embyid={embyid}, name={name}")
                 return False
         except Exception as e:
-            LOGGER.error(f"删除数据库记录时发生异常 {e}")
+            LOGGER.error(f"删除数据库记录时发生异常 {type(e).__name__}")
             session.rollback()
             return False
 
@@ -206,7 +206,7 @@ def sql_update_embys(some_list: list, method=None):
                 session.commit()
                 return True
             except Exception as e:
-                print(e)
+                LOGGER.error(f"批量绑定失败：{type(e).__name__}")
                 session.rollback()
                 return False
 

@@ -316,7 +316,7 @@ def create_product(name: str, kind: str, days: Optional[int], price: Decimal, st
             return product
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"新建商品失败: {type(e).__name__}: {e}")
+            LOGGER.error(f"新建商品失败: {type(e).__name__}")
             return None
 
 
@@ -380,7 +380,7 @@ def update_product(product_id: int, **values) -> bool:
             return result.rowcount == 1
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"修改商品失败 id={product_id}: {type(e).__name__}: {e}")
+            LOGGER.error(f"修改商品失败 id={product_id}: {type(e).__name__}")
             return False
 
 
@@ -414,7 +414,7 @@ def delete_product(product_id: int) -> str:
             return "ok"
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"删除商品失败 id={product_id}: {type(e).__name__}: {e}")
+            LOGGER.error(f"删除商品失败 id={product_id}: {type(e).__name__}")
             return "error"
 
 
@@ -487,7 +487,7 @@ def blacklist_add(tg: int, reason: Optional[str] = None, out_trade_no: Optional[
             return True
         except Exception as e:  # noqa: BLE001
             session.rollback()
-            LOGGER.error(f"加入购买黑名单失败 tg={tg}: {type(e).__name__}: {e}")
+            LOGGER.error(f"加入购买黑名单失败 tg={tg}: {type(e).__name__}")
             return False
 
 

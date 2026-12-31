@@ -77,7 +77,7 @@ def sql_get_favorites(embyid: str, page: int = 1, page_size: int = 20) -> list:
         with Session() as session:
             return session.query(EmbyFavorites).filter(EmbyFavorites.embyid == embyid).offset((page - 1) * page_size).limit(page_size).all()
     except Exception as e:
-        LOGGER.error(f"获取收藏记录失败: {str(e)}")
+        LOGGER.error(f"获取收藏记录失败: {type(e).__name__}")
         return []
     
 def sql_update_favorites(condition, **kwargs):
@@ -135,7 +135,7 @@ def sql_update_favorites(condition, **kwargs):
                         success_count += 1
                         
                 except Exception as e:
-                    LOGGER.error(f"处理单条收藏记录失败: {str(e)}")
+                    LOGGER.error(f"处理单条收藏记录失败: {type(e).__name__}")
                     continue
                     
             session.commit()
@@ -144,5 +144,5 @@ def sql_update_favorites(condition, **kwargs):
             
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"更新收藏记录失败: {str(e)}")
+            LOGGER.error(f"更新收藏记录失败: {type(e).__name__}")
             return False

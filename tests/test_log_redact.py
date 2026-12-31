@@ -3,6 +3,7 @@ import io
 import logging
 
 import pytest
+from bot.sql_helper import sql_code, sql_emby2
 
 from bot.func_helper.log_redact import (
     RedactFilter, install_uvicorn_redaction, match_webhook_token, redact_text,
@@ -129,6 +130,33 @@ def test_unused_xserver_code_not_logged_on_rejection(db, caplog, monkeypatch):
     with caplog.at_level("INFO", logger="bot-test"):
         assert run(xserver_code.xs_redeem_code(msg, value))
     assert value not in caplog.text
+
+
+@pytest.mark.parametrize("area", ["product", "code", "unbound", "bound", "quota"])
+def test_database_error_text_not_in_stdout_or_log(db, caplog, capsys, monkeypatch, area):
+    from datetime import datetime
+    from decimal import Decimal
+    from unittest.mock import Mock
+    from bot.sql_helper import Session, sql_emby, sql_pay, sql_xserver
+    from conftest import add_user
+
+    now = datetime.now()
+    assert sql_code.sql_add_code(["example"], 123, 1)
+    assert sql_emby2.sql_add_emby2("example", "unbound", now, now)
+    add_user(123)
+    marker = "synthetic-database-value"
+    monkeypatch.setattr(Session.class_, "commit", Mock(side_effect=RuntimeError(marker)))
+    operations = {
+        "product": lambda: sql_pay.create_product("item", "any", 1, Decimal("3.00")),
+        "code": lambda: sql_code.sql_update_code("example", 123, now),
+        "unbound": lambda: sql_emby2.sql_delete_emby2("example"),
+        "bound": lambda: sql_emby.sql_delete_emby_by_tg(123),
+        "quota": lambda: sql_xserver.xquota_ensure("s", 5),
+    }
+    operations[area]()
+    captured = capsys.readouterr()
+    assert marker not in caplog.text + captured.out + captured.err
+    assert "RuntimeError" in caplog.text
 
 
 def test_database_failure_does_not_log_account_parameters(db, caplog):
