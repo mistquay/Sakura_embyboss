@@ -8,11 +8,9 @@ Date:2023/01/02
 import cn2an
 import asyncio
 import random
-import math
 from datetime import datetime, timedelta
 from pyrogram import filters
 from pyrogram.types import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import func
 
 from bot import bot, prefixes, sakura_b, bot_photo, red_envelope, _open
 from bot.func_helper.filters import user_in_group_on_filter
@@ -451,39 +449,21 @@ async def s_rank(_, msg):
 @cache.memoize(ttl=120)
 async def users_iv_rank():
     with Session() as session:
-        # 查询 Emby 表的所有数据，且>0 的条数
-        p = session.query(func.count()).filter(Emby.iv > 0).scalar()
-        if p == 0:
-            return None, 1
-        # 创建一个空字典来存储用户的 first_name 和 id
-        members_dict = await get_users()
-        i = math.ceil(p / 10)
-        a = []
-        b = 1
-        m = ["🥇", "🥈", "🥉", "🏅"]
-        # 分析出页数，将检索出 分割p（总数目）的 间隔，将间隔分段，放进【】中返回
-        while b <= i:
-            d = (b - 1) * 10
-            # 查询iv排序，分页查询
-            result = (
-                session.query(Emby)
-                .filter(Emby.iv > 0)
-                .order_by(Emby.iv.desc())
-                .limit(10)
-                .offset(d)
-                .all()
-            )
-            e = 1 if d == 0 else d + 1
-            text = ""
-            for q in result:
-                name = str(members_dict.get(q.tg, q.tg))[:12]
-                medal = m[e - 1] if e < 4 else m[3]
-                text += f"{medal}**第{cn2an.an2cn(e)}名** | [{name}](google.com?q={q.tg}) の **{q.iv} {sakura_b}**\n"
-                e += 1
-            a.append(text)
-            b += 1
-        # a 是内容物，i是页数
-        return a, i
+        rows = (session.query(Emby.tg, Emby.iv).filter(Emby.iv > 0)
+                .order_by(Emby.iv.desc(), Emby.tg).all())
+    if not rows:
+        return None, 1
+    members_dict = await get_users()
+    pages = []
+    medals = ["🥇", "🥈", "🥉", "🏅"]
+    for start in range(0, len(rows), 10):
+        text = ""
+        for rank, q in enumerate(rows[start:start + 10], start + 1):
+            name = str(members_dict.get(q.tg, q.tg))[:12]
+            medal = medals[min(rank - 1, 3)]
+            text += f"{medal}**第{cn2an.an2cn(rank)}名** | [{name}](google.com?q={q.tg}) の **{q.iv} {sakura_b}**\n"
+        pages.append(text)
+    return pages, len(pages)
 
 
 # 检索翻页

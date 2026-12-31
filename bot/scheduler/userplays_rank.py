@@ -28,59 +28,60 @@ class Uplaysinfo:
 
         with Session() as session:
             # 更高效地查询 Emby 表的数据
-            result = session.query(Emby).filter(Emby.name.isnot(None)).all()
+            result = (session.query(Emby.tg, Emby.name, Emby.lv, Emby.iv)
+                      .filter(Emby.name.isnot(None)).all())
 
-            if not result:
-                return None, 1
+        if not result:
+            return None, 1, []
 
-            total_pages = math.ceil(len(play_list) / 10)
-            members = await get_users()
-            members_dict = {}
+        total_pages = math.ceil(len(play_list) / 10)
+        members = await get_users()
+        members_dict = {}
 
-            for record in result:
-                members_dict[record.name] = {
-                    "name": members.get(record.tg, record.name),
-                    "tg": record.tg,
-                    "lv": record.lv,
-                    "iv": record.iv
-                }
+        for record in result:
+            members_dict[record.name] = {
+                "name": members.get(record.tg, record.name),
+                "tg": record.tg,
+                "lv": record.lv,
+                "iv": record.iv
+            }
 
-            rank_medals = ["🥇", "🥈", "🥉", "🏅"]
-            rank_points = [1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
+        rank_medals = ["🥇", "🥈", "🥉", "🏅"]
+        rank_points = [1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
 
-            pages_data = []
-            leaderboard_data = []
+        pages_data = []
+        leaderboard_data = []
 
-            for page_number in range(1, total_pages + 1):
-                start_index = (page_number - 1) * 10
-                end_index = start_index + 10
-                page_data = f'**▎🏆{ranks.logo} {days} 天观影榜**\n\n'
+        for page_number in range(1, total_pages + 1):
+            start_index = (page_number - 1) * 10
+            end_index = start_index + 10
+            page_data = f'**▎🏆{ranks.logo} {days} 天观影榜**\n\n'
 
-                for rank, play_record in enumerate(play_list[start_index:end_index], start=start_index + 1):
-                    medal = rank_medals[rank - 1] if rank < 4 else rank_medals[3]
-                    member_info = members_dict.get(play_record[0], None)
+            for rank, play_record in enumerate(play_list[start_index:end_index], start=start_index + 1):
+                medal = rank_medals[rank - 1] if rank < 4 else rank_medals[3]
+                member_info = members_dict.get(play_record[0], None)
 
-                    if not member_info or not member_info["tg"]:
-                        emby_name = play_record[0] + ' (未绑定Bot)'
-                        tg = 'None'
-                    else:
-                        emby_name = member_info["name"]
-                        tg = member_info["tg"]
+                if not member_info or not member_info["tg"]:
+                    emby_name = play_record[0] + ' (未绑定Bot)'
+                    tg = 'None'
+                else:
+                    emby_name = member_info["name"]
+                    tg = member_info["tg"]
 
-                        # 计算积分
-                        points = rank_points[rank - 1] + (int(play_record[1]) // 60) if rank <= 10 else (
-                                    int(play_record[1]) // 60)
-                        new_iv = member_info["iv"] + points
-                        leaderboard_data.append([member_info["tg"], new_iv, f'{medal}{emby_name}', points])
+                    # 计算积分
+                    points = rank_points[rank - 1] + (int(play_record[1]) // 60) if rank <= 10 else (
+                                int(play_record[1]) // 60)
+                    new_iv = member_info["iv"] + points
+                    leaderboard_data.append([member_info["tg"], new_iv, f'{medal}{emby_name}', points])
 
-                    formatted_time = await convert_s(int(play_record[1]))
-                    page_data += f'{medal}**第{cn2an.an2cn(rank)}名** | [{emby_name}](https://www.google.com/search?q={tg})\n' \
-                                 f'  观影时长 | {formatted_time}\n'
+                formatted_time = await convert_s(int(play_record[1]))
+                page_data += f'{medal}**第{cn2an.an2cn(rank)}名** | [{emby_name}](https://www.google.com/search?q={tg})\n' \
+                             f'  观影时长 | {formatted_time}\n'
 
-                page_data += f'\n#UPlaysRank {datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")}'
-                pages_data.append(page_data)
+            page_data += f'\n#UPlaysRank {datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")}'
+            pages_data.append(page_data)
 
-            return pages_data, total_pages, leaderboard_data
+        return pages_data, total_pages, leaderboard_data
 
     @staticmethod
     async def user_plays_rank(days=7, uplays=True):

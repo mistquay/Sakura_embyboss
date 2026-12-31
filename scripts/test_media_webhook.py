@@ -110,6 +110,7 @@ def install_stubs():
     sql_favorites = types.ModuleType("bot.sql_helper.sql_favorites")
     sql_favorites.EmbyFavorites = EmbyFavorites
     func_helper = types.ModuleType("bot.func_helper")
+    func_helper.__path__ = [str(ROOT / "bot" / "func_helper")]
     utils = types.ModuleType("bot.func_helper.utils")
     utils.pwd_create = utils.convert_runtime = lambda *a, **k: None
     utils.cache = types.SimpleNamespace(memoize=lambda **kw: (lambda fn: fn))
