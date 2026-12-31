@@ -401,6 +401,19 @@ def _closed_at():
     return func.coalesce(PayOrder.cancelled_at, PayOrder.expired_at)
 
 
+def get_inactive_qrs(since: datetime, before: datetime, limit: int, skip=()) -> List[PayOrder]:
+    """仅重试最近订单中仍有收款消息的终态记录，与网关查单的退避互不影响。"""
+    with Session() as session:
+        query = session.query(PayOrder).filter(
+            PayOrder.status.in_((STATUS_PAID, STATUS_FULFILLED, STATUS_CANCELLED, STATUS_EXPIRED)),
+            PayOrder.created_at >= since,
+            func.coalesce(PayOrder.paid_at, PayOrder.cancelled_at, PayOrder.expired_at) <= before,
+            PayOrder.chat_id.isnot(None), PayOrder.qr_message_id.isnot(None))
+        if skip:
+            query = query.filter(PayOrder.out_trade_no.notin_(skip))
+        return query.order_by(PayOrder.created_at.desc()).limit(limit).all()
+
+
 def get_reconcile_candidates(closed_since: datetime, limit: int = 50, now: Optional[datetime] = None,
                              closed_backoff: Optional[Sequence[Tuple[timedelta, timedelta]]] = None,
                              *, usdt_only: bool = False) -> List[PayOrder]:

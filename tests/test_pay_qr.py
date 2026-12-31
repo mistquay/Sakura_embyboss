@@ -245,3 +245,46 @@ def test_failed_retirement_never_overwrites_only_live_qr_reference(db, order):
         qr_messages.set_client_getter(old)
     assert not any(call[0] == "photo" for call in client.calls)
     assert db.order.get_order(order.out_trade_no).qr_message_id == 777
+
+
+@pytest.mark.parametrize("status", ["cancelled", "expired", "paid", "fulfilled", "pending"])
+def test_reconcile_recovers_old_qr_after_telegram_outage(db, order, gateway, messages, status):
+    from bot.payments import reconcile, service
+    from bot.sql_helper.sql_pay import PayOrder
+    from bot.sql_helper import Session
+
+    now = datetime.now()
+    values = {"status": status}
+    if status in ("paid", "fulfilled"):
+        values["paid_at"] = now
+    elif status != "pending":
+        values[status + "_at"] = now
+    with Session.begin() as session:
+        session.query(PayOrder).filter_by(out_trade_no=order.out_trade_no).update(values)
+
+    client = FakeClient(delete=0, media_exc=ConnectionError(), caption_exc=ConnectionError())
+    old = use(client)
+    previous = service.set_qr_retirer(qr_messages.retire_order_qr)
+    try:
+        if status != "pending":
+            run(service.retire_qr(db.order.get_order(order.out_trade_no), status))
+        assert db.order.get_order(order.out_trade_no).qr_message_id == 777
+        client.delete = 1
+        client.calls.clear()
+        for minutes in (3, 4):
+            run(reconcile.reconcile_once(gateway=gateway, now=now + timedelta(minutes=minutes)))
+        assert client.calls == ([] if status == "pending" else [("delete", 400, 777)])
+        current = db.order.get_order(order.out_trade_no)
+        assert current.status == status
+        assert current.qr_message_id == (777 if status == "pending" else None)
+    finally:
+        service.set_qr_retirer(previous)
+        qr_messages.set_client_getter(old)
+
+
+def test_failed_qr_retry_backs_off_across_reconcile_cycles(db, order, gateway, retired):
+    from bot.payments import reconcile
+    assert db.order.close_order(order.out_trade_no, "cancelled")
+    for minutes in (3, 5):
+        run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=minutes)))
+    assert retired == [(order.out_trade_no, "cancelled")]

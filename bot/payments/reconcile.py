@@ -23,11 +23,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
+from cacheout import Cache
+
 from bot import LOGGER
 from bot.payments import gateways, service
 from bot.payments.base import PaymentConfigError, PaymentGateway, log_safe
 from bot.sql_helper import sql_pay_order
-from bot.sql_helper.sql_pay import ACTION_REGISTER, CHANNEL_USDT, STATUS_EXPIRED, STATUS_PENDING, PayOrder
+from bot.sql_helper.sql_pay import (ACTION_REGISTER, CHANNEL_USDT, STATUS_EXPIRED, STATUS_FULFILLED,
+                                    STATUS_PAID, STATUS_PENDING, PayOrder)
 
 RECONCILE_INTERVAL_SECONDS = 120
 CLOSED_LOOKBACK_HOURS = 24
@@ -50,6 +53,7 @@ MAX_FULFILL_PER_RUN = 20
 STUCK_PENDING_GRACE = timedelta(minutes=30)
 
 _running = False
+_qr_cooldown = Cache(maxsize=512, ttl=600, timer=time.monotonic)
 
 
 @dataclass
@@ -122,6 +126,8 @@ async def reconcile_once(gateway: Optional[PaymentGateway] = None, now: Optional
         started = clock()
         await _retry_unfulfilled(now, clock, started, stats)
         await _run(gateway, pay, now, clock, started, stats, epay_ok)
+        if not stats.truncated:
+            await _retry_inactive_qrs(now, clock, started)
     except Exception as e:  # noqa: BLE001  定时任务不能把异常抛给调度器
         LOGGER.error(f"支付对账异常中止: {type(e).__name__}: {log_safe(e, 200)}")
     finally:
@@ -129,6 +135,20 @@ async def reconcile_once(gateway: Optional[PaymentGateway] = None, now: Optional
     if stats.checked or stats.fulfill_retried:
         LOGGER.info(f"支付对账完成 {stats}")
     return stats
+
+
+async def _retry_inactive_qrs(now: datetime, clock, started: float):
+    # 先完成正常查单和交付。只处理之前留下的消息，避免与刚发生的回调争抢删除。
+    _qr_cooldown.delete_expired()
+    orders = await asyncio.to_thread(
+        sql_pay_order.get_inactive_qrs, now - timedelta(hours=CLOSED_LOOKBACK_HOURS),
+        now - timedelta(seconds=FULFILL_RETRY_AFTER_SECONDS), MAX_ORDERS_PER_RUN, list(_qr_cooldown.keys()))
+    for order in orders:
+        if clock() - started >= MAX_RUN_SECONDS:
+            break
+        _qr_cooldown.set(order.out_trade_no, True)
+        reason = STATUS_PAID if order.status == STATUS_FULFILLED else order.status
+        await service.retire_qr(order, reason)
 
 
 async def _retry_unfulfilled(now: datetime, clock, started: float, stats: ReconcileStats) -> None:
