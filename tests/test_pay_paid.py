@@ -274,3 +274,38 @@ def test_reconcile_expires_when_query_request_fails(db, pay, gateway):
     gateway.queries[o.out_trade_no] = "error"
     stats = run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=30)))
     assert stats.expired == 1 and db.order.get_order(o.out_trade_no).status == "expired"
+
+
+def test_reconcile_gateway_timeout_without_callback(db, pay, gateway, fulfiller):
+    add_user(400, "m", "b", datetime.now() + timedelta(days=2))
+    before = get_user(400).ex
+    product = add_product(kind="renew", stock=1)
+    gateway.create_exc = TimeoutError()
+    with pytest.raises(TimeoutError):
+        run(service.start_order(400, product.id, "alipay", gateway=gateway))
+    no = gateway.created[0]["out_trade_no"]
+    assert db.order.get_order(no).status == "failed"
+    gateway.set_paid(no, "10.00")
+    assert run(reconcile.reconcile_once(gateway=gateway)).paid == 1
+    assert db.order.get_order(no).status == "fulfilled"
+    assert db.pay.get_product(product.id).stock == 0
+    assert run(service.handle_paid(no, "T", "10.00", "alipay", {}, service.SOURCE_NOTIFY)) == service.RESULT_DUPLICATE
+    assert get_user(400).ex == before + timedelta(days=30)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_reconcile_rotates_past_stuck_pending(db, pay, gateway, fulfiller, monkeypatch, closed):
+    monkeypatch.setattr(reconcile, "MAX_ORDERS_PER_RUN", 1)
+    older, _ = renew_order(db, gateway, tg=401)
+    from test_pay_orders import age_orders
+    age_orders(db, 401, 1)
+    newer, _ = renew_order(db, gateway, tg=402)
+    if closed:
+        assert db.order.close_order(newer.out_trade_no, "cancelled")
+    gateway.set_paid(older.out_trade_no, "9.00")
+    gateway.set_paid(newer.out_trade_no, "10.00")
+    now = datetime.now()
+    assert run(reconcile.reconcile_once(gateway=gateway, now=now)).mismatch == 1
+    assert run(reconcile.reconcile_once(gateway=gateway, now=now + timedelta(minutes=2))).paid == 1
+    assert db.order.get_order(older.out_trade_no).status == "pending"
+    assert db.order.get_order(newer.out_trade_no).status == "fulfilled"

@@ -3,7 +3,7 @@
 调度注册在 bot/scheduler/pay_reconcile.py。pay.status 关闭时每轮直接返回（空转）。
 
 为什么要对账：异步回调不保证送达（反代故障、重启、网关重推次数用尽）。每轮对 pending 订单和关单不久的
-cancelled / expired 订单逐个查单，已付就走 service.confirm_by_query → handle_paid(reconcile)，复用行锁和幂等。
+cancelled / expired / failed 订单逐个查单，已付就走 service.confirm_by_query → handle_paid(reconcile)，复用行锁和幂等。
 
 超时：pending 超过 pay.order_expire_minutes 后，查单确认未付（或查单失败）就置为 expired、退库存、删除二维码、
 私聊「订单已超时关闭」。关单后 CLOSED_LOOKBACK_HOURS 小时内继续按退避查单，之后才付的钱照常开通。
@@ -195,14 +195,13 @@ async def _run(gateway: Optional[PaymentGateway], pay, now: datetime, clock, sta
                epay_ok: bool = True) -> None:
     backoff = [(upper, interval - _grace()) for upper, interval in CLOSED_QUERY_BACKOFF]
     orders = await asyncio.to_thread(sql_pay_order.get_reconcile_candidates,
-                                     now - timedelta(hours=CLOSED_LOOKBACK_HOURS), MAX_ORDERS_PER_RUN, now, backoff)
+                                     now - timedelta(hours=CLOSED_LOOKBACK_HOURS), MAX_ORDERS_PER_RUN, now, backoff,
+                                     usdt_only=not epay_ok)
     for order in orders:
         if clock() - started > MAX_RUN_SECONDS:
             stats.truncated = True
             LOGGER.warning(f"支付对账超过 {MAX_RUN_SECONDS} 秒，剩余订单留到下一轮")
             break
-        if not epay_ok and order.pay_channel != CHANNEL_USDT:
-            continue
         stats.checked += 1
         no = order.out_trade_no
         timed_out = order.status == STATUS_PENDING and order.created_at < now - service.order_expire_delta(order, pay)

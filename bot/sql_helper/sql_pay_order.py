@@ -28,7 +28,7 @@ from bot.sql_helper import Session
 from bot.sql_helper import sql_pay
 from bot.sql_helper.sql_pay import (ACTION_REGISTER, LATE_PAYABLE_STATUSES, LIMIT_COUNTED_STATUSES, STATUS_CANCELLED,
                                     STATUS_EXPIRED, STATUS_FAILED, STATUS_FULFILLED, STATUS_PAID, STATUS_PENDING,
-                                    STATUS_REJECTED,
+                                    STATUS_REJECTED, CHANNEL_USDT,
                                     PayOrder, PayProduct)
 
 MANUAL_STOCK = "stock"            # 迟到付款时库存不够
@@ -388,38 +388,31 @@ def _closed_at():
 
 
 def get_reconcile_candidates(closed_since: datetime, limit: int = 50, now: Optional[datetime] = None,
-                             closed_backoff: Optional[Sequence[Tuple[timedelta, timedelta]]] = None
-                             ) -> List[PayOrder]:
-    """
-    全部 pending（最早的在前），再补关单时间 >= closed_since 的 cancelled / expired（最近关单的在前），合计不超过 limit。
-    closed_backoff=[(关单时长上限, 最小查单间隔), ...]：已关单订单按关单时长退避查单，在 SQL 里过滤。
-    """
+                             closed_backoff: Optional[Sequence[Tuple[timedelta, timedelta]]] = None,
+                             *, usdt_only: bool = False) -> List[PayOrder]:
+    """在未查过或最久未查的订单中轮转，避免长期 pending 挤掉后续到账和关单补查。"""
+    closed_at = _closed_at()
+    # 超时等 failed 仍可能已建单，明确拒单不主动查。USDT 必须有 trade_id 才能查。
+    closed = [PayOrder.status.in_((STATUS_CANCELLED, STATUS_EXPIRED, STATUS_FAILED)),
+              closed_at >= closed_since,
+              or_(PayOrder.pay_channel.is_(None), PayOrder.pay_channel != CHANNEL_USDT,
+                  PayOrder.trade_no.isnot(None))]
+    if closed_backoff:
+        now = now or datetime.now()
+        tiers, lower = [], timedelta(0)
+        for upper, interval in closed_backoff:
+            tiers.append(and_(closed_at <= now - lower, closed_at > now - upper,
+                              or_(PayOrder.last_query_at.is_(None),
+                                  PayOrder.last_query_at <= now - interval)))
+            lower = upper
+        closed.append(or_(*tiers))
     with Session() as session:
-        pending = (session.query(PayOrder)
-                   .filter(PayOrder.status == STATUS_PENDING)
-                   .order_by(PayOrder.created_at)
-                   .limit(limit)
-                   .all())
-        rest = limit - len(pending)
-        closed = []
-        if rest > 0:
-            closed_at = _closed_at()
-            conds = [PayOrder.status.in_((STATUS_CANCELLED, STATUS_EXPIRED)), closed_at >= closed_since]
-            if closed_backoff:
-                now = now or datetime.now()
-                tiers, lower = [], timedelta(0)
-                for upper, interval in closed_backoff:
-                    tiers.append(and_(closed_at <= now - lower, closed_at > now - upper,
-                                      or_(PayOrder.last_query_at.is_(None),
-                                          PayOrder.last_query_at <= now - interval)))
-                    lower = upper
-                conds.append(or_(*tiers))
-            closed = (session.query(PayOrder)
-                      .filter(*conds)
-                      .order_by(closed_at.desc())
-                      .limit(rest)
-                      .all())
-        return pending + closed
+        query = session.query(PayOrder).filter(or_(PayOrder.status == STATUS_PENDING, and_(*closed)))
+        if usdt_only:
+            query = query.filter(PayOrder.pay_channel == CHANNEL_USDT)
+        return (query.order_by(PayOrder.last_query_at, (PayOrder.status == STATUS_PENDING).desc(),
+                               PayOrder.created_at, PayOrder.out_trade_no)
+                .limit(limit).all())
 
 
 # ---------- 管理端 ----------
