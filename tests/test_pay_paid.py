@@ -293,6 +293,22 @@ def test_reconcile_gateway_timeout_without_callback(db, pay, gateway, fulfiller)
     assert get_user(400).ex == before + timedelta(days=30)
 
 
+@pytest.mark.parametrize("status", ["failed", "expired", "cancelled"])
+def test_just_closed_order_visible_to_same_second_reconciliation(db, pay, gateway, fulfiller, status):
+    order, product = renew_order(db, gateway, stock=1)
+    before = get_user(order.tg).ex
+    closed_at = order.created_at.replace(microsecond=800000)
+    assert db.order.close_order(order.out_trade_no, status, now=closed_at)
+    gateway.set_paid(order.out_trade_no, "10.00")
+
+    stats = run(reconcile.reconcile_once(gateway=gateway, now=closed_at + timedelta(milliseconds=20)))
+    assert stats.paid == 1
+    saved = db.order.get_order(order.out_trade_no)
+    assert (saved.cancelled_at or saved.expired_at) == closed_at.replace(microsecond=0)
+    assert saved.status == "fulfilled" and db.pay.get_product(product.id).stock == 0
+    assert get_user(order.tg).ex == before + timedelta(days=30)
+
+
 @pytest.mark.parametrize("closed", [False, True])
 def test_reconcile_rotates_past_stuck_pending(db, pay, gateway, fulfiller, monkeypatch, closed):
     monkeypatch.setattr(reconcile, "MAX_ORDERS_PER_RUN", 1)

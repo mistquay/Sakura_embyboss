@@ -58,9 +58,14 @@ CREATE_NOT_FOUND = "not_found"
 CREATE_ERROR = "error"
 
 
+def _order_time(now: Optional[datetime] = None) -> datetime:
+    """订单表只存整秒。阻止 MySQL 5.7 把后半秒进位到未来，导致本轮对账漏查。"""
+    return (now or datetime.now()).replace(microsecond=0)
+
+
 # 商户订单号：14 位本地时间戳 + 16 位随机十六进制，共 30 位；不含 tg id，外部无法据此猜出用户。
-def gen_out_trade_no() -> str:
-    return datetime.now().strftime("%Y%m%d%H%M%S") + secrets.token_hex(8)
+def gen_out_trade_no(now: Optional[datetime] = None) -> str:
+    return (now or datetime.now()).strftime("%Y%m%d%H%M%S") + secrets.token_hex(8)
 
 
 # 传给支付平台的商品名称：DJ + 下单时间 yyyyMMddHHmmss + 6 位随机数字，共 22 位。不带商品名、服务器、天数等任何信息。
@@ -111,9 +116,9 @@ def create_order(tg: int, product_id: int, action: str, pay_channel: Optional[st
                 if stock == sql_pay.STOCK_NOT_FOUND:
                     session.rollback()
                     return CREATE_NOT_FOUND, None
-                now = datetime.now()
+                now = _order_time()
                 order = PayOrder(
-                    out_trade_no=gen_out_trade_no(), goods_no=gen_goods_no(now), tg=tg, product_id=product.id,
+                    out_trade_no=gen_out_trade_no(now), goods_no=gen_goods_no(now), tg=tg, product_id=product.id,
                     product_name=product.name,
                     product_kind=product.kind, action=action, days=product.days, amount=product.price,
                     server_id=product.server_id,
@@ -242,7 +247,7 @@ def clear_qr_message(out_trade_no: str, message_id: int) -> bool:
 
 
 def touch_last_query(out_trade_no: str, now: datetime) -> None:
-    _simple_update(out_trade_no, "记录查单时间", last_query_at=now)
+    _simple_update(out_trade_no, "记录查单时间", last_query_at=_order_time(now))
 
 
 # ---------- 关单（pending -> cancelled / expired / failed / rejected），同事务退库存 ----------
@@ -256,8 +261,7 @@ def close_order(out_trade_no: str, to_status: str, operator_tg: Optional[int] = 
     """pending -> to_status。命中时在同一事务里退回预占的库存。返回是否命中。"""
     if to_status not in _CLOSE_TIME_FIELD:
         raise ValueError(f"不能关单到 {to_status!r}")
-    now = now or datetime.now()
-    values = {"status": to_status, _CLOSE_TIME_FIELD[to_status]: now, "stock_reserved": 0}
+    values = {"status": to_status, _CLOSE_TIME_FIELD[to_status]: _order_time(now), "stock_reserved": 0}
     if operator_tg is not None:
         values["operator_tg"] = operator_tg
     with Session() as session:
@@ -298,7 +302,7 @@ def mark_paid_in_session(session, order: PayOrder, trade_no: Optional[str], pay_
     from_status = order.status
     if from_status != STATUS_PENDING and from_status not in LATE_PAYABLE_STATUSES:
         return False, None
-    values = dict(status=STATUS_PAID, paid_at=now or datetime.now(), notify_raw=notify_raw, paid_source=source)
+    values = dict(status=STATUS_PAID, paid_at=_order_time(now), notify_raw=notify_raw, paid_source=source)
     if trade_no is not None:
         values["trade_no"] = trade_no
     if pay_type is not None:
@@ -328,7 +332,7 @@ def mark_fulfilled_in_session(session, out_trade_no: str, note: Optional[str] = 
                               now: Optional[datetime] = None) -> bool:
     result = session.execute(update(PayOrder)
                              .where(PayOrder.out_trade_no == out_trade_no, PayOrder.status == STATUS_PAID)
-                             .values(status=STATUS_FULFILLED, fulfilled_at=now or datetime.now(),
+                             .values(status=STATUS_FULFILLED, fulfilled_at=_order_time(now),
                                      fulfill_note=(note or None) and note[:255]))
     return result.rowcount == 1
 
@@ -360,7 +364,8 @@ def record_fulfill_attempt(out_trade_no: str, now: datetime) -> Optional[int]:
         try:
             result = session.execute(update(PayOrder)
                                      .where(PayOrder.out_trade_no == out_trade_no, PayOrder.status == STATUS_PAID)
-                                     .values(fulfill_attempts=PayOrder.fulfill_attempts + 1, last_fulfill_at=now))
+                                     .values(fulfill_attempts=PayOrder.fulfill_attempts + 1,
+                                             last_fulfill_at=_order_time(now)))
             if result.rowcount != 1:
                 session.rollback()
                 return None
@@ -505,7 +510,7 @@ def mark_refunded(out_trade_no: str, to_status: str, operator_tg: Optional[int],
     if to_status not in sql_pay.REFUND_STATUSES:
         raise ValueError(f"不能标记为 {to_status!r}")
     return _simple_update(out_trade_no, "标记退款", PayOrder.status.in_(sql_pay.REFUNDABLE_STATUSES),
-                          status=to_status, refunded_at=now or datetime.now(), operator_tg=operator_tg,
+                          status=to_status, refunded_at=_order_time(now), operator_tg=operator_tg,
                           refund_note=(note or None) and note[:255])
 
 

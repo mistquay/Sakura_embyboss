@@ -76,6 +76,26 @@ def test_gen_goods_no_format():
     assert sql_pay_order.GOODS_NO_RE.fullmatch(next(iter(nos)))
 
 
+@pytest.mark.parametrize("channel", [None, "usdt"])
+def test_order_numbers_and_stored_time_share_last_second_of_day(db, monkeypatch, channel):
+    # MySQL 5.7 写入 DATETIME 时会把 .500000 及以上进位，午夜可能导致订单跨日。
+    instant = datetime(2026, 12, 31, 23, 59, 59, 900000)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls):
+            return instant
+
+    monkeypatch.setattr(db.order, "datetime", Clock)
+    product = add_product(kind="register")
+    status, order = db.order.create_order(300, product.id, "register", pay_channel=channel)
+    assert status == db.order.CREATE_OK
+    stored = db.order.get_order(order.out_trade_no)
+    assert stored.created_at == instant.replace(microsecond=0)
+    assert stored.out_trade_no.startswith("20261231235959")
+    assert stored.goods_no.startswith("DJ20261231235959")
+
+
 # ---------- 下单：所有商品类型都传编号 ----------
 
 @pytest.mark.parametrize("kind,has_account,lv", [
