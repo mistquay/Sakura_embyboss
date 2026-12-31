@@ -81,3 +81,44 @@ def test_favorite_event_without_state_does_not_cancel(favorites, jobs):
     run(mod.handle_favorite_webhook(request))
     assert [f.item_id for f in sql_get_favorites("main")] == ["old"]
     bot.bot.send_message.assert_not_awaited()
+
+
+def test_paginated_snapshot_advances_by_actual_items_received(favorites, jobs):
+    pages = [{"Items": [{"Id": key, "Name": key}], "TotalRecordCount": 3, "StartIndex": i}
+             for i, key in enumerate(["first", "second", "third"])]
+    jobs.media.get_favorite_items = AsyncMock(side_effect=pages)
+    run(favorites.sync_favorites())
+    assert {f.item_id for f in sql_get_favorites("main")} == {"first", "second", "third"}
+    calls = jobs.media.get_favorite_items.await_args_list
+    assert [c.kwargs.get("start_index", 0) for c in calls] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("event_type", ["add", "remove"])
+def test_webhook_during_fetch_cannot_be_overwritten_by_an_old_snapshot(favorites, jobs, event_type):
+    async def stale_page(**kwargs):
+        if event_type == "add":
+            assert sql_add_favorites("main", "u10", "new", "new")
+        else:
+            assert sql_add_favorites("main", "u10", "old", "old", is_favorite=False)
+        return {"Items": [{"Id": "old", "Name": "old"}, {"Id": "other", "Name": "other"}]}
+
+    jobs.media.get_favorite_items = AsyncMock(side_effect=stale_page)
+    run(favorites.sync_favorites())
+    expected = {"old", "new"} if event_type == "add" else set()
+    assert {f.item_id for f in sql_get_favorites("main")} == expected
+
+
+def test_invalid_later_page_does_not_stop_other_accounts(favorites, jobs):
+    add_user(11, "other", "b")
+
+    async def page(emby_id, **kwargs):
+        if emby_id == "other":
+            return {"Items": [{"Id": "good", "Name": "good"}]}
+        if kwargs.get("start_index"):
+            raise TimeoutError
+        return {"TotalRecordCount": 2, "Items": [{"Id": "partial", "Name": "partial"}]}
+
+    jobs.media.get_favorite_items = AsyncMock(side_effect=page)
+    run(favorites.sync_favorites())
+    assert [f.item_id for f in sql_get_favorites("main")] == ["old"]
+    assert [f.item_id for f in sql_get_favorites("other")] == ["good"]

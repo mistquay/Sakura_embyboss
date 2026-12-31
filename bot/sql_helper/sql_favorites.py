@@ -42,10 +42,26 @@ def sql_add_favorites(embyid: str, embyname: str, item_id: str, item_name: str, 
         return False
 
 
-def sql_replace_favorites(embyid: str, embyname: str, items: dict) -> bool:
+def _snapshot(session, embyid, lock=False):
+    query = session.query(EmbyFavorites.item_id, EmbyFavorites.item_name, EmbyFavorites.embyname).filter_by(
+        embyid=embyid)
+    return set((query.with_for_update() if lock else query).all())
+
+
+def sql_favorite_snapshot(embyid: str):
+    with Session() as session:
+        return _snapshot(session, embyid)
+
+
+def sql_replace_favorites(embyid: str, embyname: str, items: dict, before) -> bool:
     """每个媒体账号一次提交，写入中断时保留上轮的完整收藏。"""
     try:
+        if before == {(key, name, embyname) for key, name in items.items()}:
+            return True
         with Session.begin() as session:
+            if _snapshot(session, embyid, lock=True) != before:
+                LOGGER.info("同步期间收藏已发生变化，本轮跳过")
+                return False
             session.query(EmbyFavorites).filter_by(embyid=embyid).delete(synchronize_session=False)
             session.add_all(EmbyFavorites(embyid=embyid, embyname=embyname, item_id=item_id, item_name=name)
                             for item_id, name in items.items())
