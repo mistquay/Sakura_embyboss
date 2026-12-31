@@ -84,3 +84,24 @@ def test_stale_points_page_after_list_shrinks(rankings):
     call = NS(data="users_iv:4_10", from_user=NS(id=10))
     run(mod.users_iv_pikb(None, call))
     assert "only-page" in mod.editMessage.await_args.args[1]
+
+
+def test_playback_reward_adds_to_balance_after_message_wait(db, rankings, monkeypatch):
+    add_user(10, "m10", "b")
+    assert db.emby.sql_update_emby(db.emby.Emby.tg == 10, iv=500)
+
+    async def send(*args, **kwargs):
+        assert db.emby.sql_update_emby(db.emby.Emby.tg == 10, iv=120)
+
+    mod = rankings.plays
+    mod.get_users = AsyncMock(return_value={})
+    monkeypatch.setattr(mod._open, "uplays", True, raising=False)
+    monkeypatch.setattr(bot.bot, "send_photo", send, raising=False)
+    run(mod.Uplaysinfo.user_plays_rank(17))
+    assert db.emby.sql_get_emby_by_tg(10).iv == 120 + 1000 + 2
+
+
+def test_playback_batch_rolls_back_if_recipient_disappears(db):
+    add_user(10, "m10", "b")
+    assert not db.emby.sql_credit_playback([(10, "one", 50), (11, "gone", 60)])
+    assert db.emby.sql_get_emby_by_tg(10).iv == 0

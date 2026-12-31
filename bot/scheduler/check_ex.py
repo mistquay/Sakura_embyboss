@@ -10,7 +10,7 @@ from bot import bot, group, LOGGER, _open, config
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.func_helper.utils import tem_deluser
-from bot.sql_helper.sql_emby import Emby, get_all_emby, sql_get_emby_by_tg, sql_update_emby
+from bot.sql_helper.sql_emby import Emby, get_all_emby, sql_get_emby_by_tg, sql_update_emby, sql_spend_renewal_credit
 from bot.sql_helper.sql_emby2 import get_all_emby2, Emby2, sql_update_emby2
 
 
@@ -34,8 +34,7 @@ async def _notify(chat, text, forward=False):
 
 async def _check_active(r, ext, match):
     if (r.us or 0) >= 30:
-        b = r.us - 30
-        if sql_update_emby(match, ex=ext, us=b):
+        if sql_spend_renewal_credit(match, Emby.us, 30, ext):
             text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
                    f'在当前时间自动续期30天\n' \
                    f'📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
@@ -47,8 +46,7 @@ async def _check_active(r, ext, match):
         return text, False
 
     elif _open.exchange and (r.iv or 0) >= _open.exchange_cost:
-        b = r.iv - _open.exchange_cost
-        if sql_update_emby(match, ex=ext, iv=b):
+        if sql_spend_renewal_credit(match, Emby.iv, _open.exchange_cost, ext):
             text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
                    f'在当前时间自动续期30天\n' \
                    f'📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
@@ -75,9 +73,8 @@ async def _check_active(r, ext, match):
 
 async def _check_frozen(c, ext, match):
     if (c.us or 0) >= 30:
-        c_us = c.us - 30
         if await emby.emby_change_policy(emby_id=c.embyid, disable=False):
-            if sql_update_emby(match, lv='b', ex=ext, us=c_us):
+            if sql_spend_renewal_credit(match, Emby.us, 30, ext):
                 text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n' \
                        f'在当前时间自动续期30天\n📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
                 LOGGER.info(text)
@@ -90,9 +87,9 @@ async def _check_frozen(c, ext, match):
         return text, False
 
     elif _open.exchange and (c.iv or 0) >= _open.exchange_cost:
-        c_iv = c.iv - _open.exchange_cost
+        cost = _open.exchange_cost
         if await emby.emby_change_policy(emby_id=c.embyid, disable=False):
-            if sql_update_emby(match, lv='b', ex=ext, iv=c_iv):
+            if sql_spend_renewal_credit(match, Emby.iv, cost, ext):
                 text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n在当前时间自动续期30天\n📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
                 LOGGER.info(text)
             else:

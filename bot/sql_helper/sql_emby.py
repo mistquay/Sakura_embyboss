@@ -4,7 +4,7 @@
 from bot.sql_helper import Base, Session
 from sqlalchemy import Column, BigInteger, String, DateTime, Integer, case
 from sqlalchemy import func
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, bindparam
 from bot import LOGGER
 
 
@@ -83,6 +83,37 @@ def sql_exchange_level(tg, embyid, old_lv, new_lv, cost):
             ).update({Emby.iv: Emby.iv - cost, Emby.lv: new_lv}, synchronize_session=False) == 1
     except Exception as exc:
         LOGGER.error(f"积分兑换写库失败 tg={tg}: {type(exc).__name__}")
+        return False
+
+
+def sql_spend_renewal_credit(match, balance, cost, ex):
+    """按数据库实时余额扣除自动续期费用，不覆盖等待媒体服时新增的余额。"""
+    try:
+        with Session.begin() as session:
+            return session.query(Emby).filter(match, balance >= cost).update(
+                {balance: balance - cost, Emby.ex: ex, Emby.lv: 'b'}, synchronize_session=False
+            ) == 1
+    except Exception as exc:
+        LOGGER.error(f"自动续期写库失败: {type(exc).__name__}")
+        return False
+
+
+def sql_credit_playback(rewards):
+    """榜单可以缓存，奖励按增量批量入账。"""
+    if not rewards:
+        return True
+    try:
+        with Session.begin() as session:
+            table = Emby.__table__
+            stmt = table.update().where(table.c.tg == bindparam("recipient")).values(
+                iv=func.coalesce(table.c.iv, 0) + bindparam("points"))
+            result = session.execute(stmt, [{"recipient": tg, "points": points} for tg, _, points in rewards])
+            if result.rowcount != len(rewards):
+                session.rollback()
+                return False
+        return True
+    except Exception as exc:
+        LOGGER.error(f"观影积分入账失败: {type(exc).__name__}")
         return False
 
 

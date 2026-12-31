@@ -259,3 +259,21 @@ def test_expiry_local_write_failure_never_releases_slot(expiry, jobs, monkeypatc
     run(expiry.check_expired())
     assert bot._open.tem == 2
     assert "执行清除任务" not in bot.bot.send_message.await_args.args[1]
+
+
+@pytest.mark.parametrize("balance", ["iv", "us"])
+def test_frozen_auto_renew_preserves_concurrent_credit(expiry, jobs, monkeypatch, balance):
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(10, "m10", "c", datetime.now() - timedelta(days=1))
+    assert sql_update_emby(Emby.tg == 10, **{balance: 50})
+    monkeypatch.setattr(bot._open, "exchange", True)
+    monkeypatch.setattr(bot._open, "exchange_cost", 30, raising=False)
+
+    async def enable(**kwargs):
+        assert sql_update_emby(Emby.tg == 10, **{balance: 65})
+        return True
+
+    jobs.media.emby_change_policy.side_effect = enable
+    run(expiry.check_expired())
+    row = get_user(10)
+    assert row.lv == "b" and getattr(row, balance) == 35

@@ -7,7 +7,7 @@ from bot.func_helper.emby import emby
 from bot.func_helper.utils import convert_to_beijing_time, convert_s, cache, get_users, tem_deluser
 from bot.sql_helper import Session
 from bot.func_helper.concurrency import get_user_lock
-from bot.sql_helper.sql_emby import sql_get_emby_by_embyid, sql_update_embys, Emby, sql_update_emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_embyid, sql_credit_playback, Emby, sql_update_emby
 from bot.func_helper.fix_bottons import plays_list_button
 
 
@@ -28,7 +28,7 @@ class Uplaysinfo:
 
         with Session() as session:
             # 更高效地查询 Emby 表的数据
-            result = (session.query(Emby.tg, Emby.name, Emby.lv, Emby.iv)
+            result = (session.query(Emby.tg, Emby.name)
                       .filter(Emby.name.isnot(None)).all())
 
         if not result:
@@ -42,8 +42,6 @@ class Uplaysinfo:
             members_dict[record.name] = {
                 "name": members.get(record.tg, record.name),
                 "tg": record.tg,
-                "lv": record.lv,
-                "iv": record.iv
             }
 
         rank_medals = ["🥇", "🥈", "🥉", "🏅"]
@@ -71,8 +69,7 @@ class Uplaysinfo:
                     # 计算积分
                     points = rank_points[rank - 1] + (int(play_record[1]) // 60) if rank <= 10 else (
                                 int(play_record[1]) // 60)
-                    new_iv = member_info["iv"] + points
-                    leaderboard_data.append([member_info["tg"], new_iv, f'{medal}{emby_name}', points])
+                    leaderboard_data.append((member_info["tg"], f'{medal}{emby_name}', points))
 
                 formatted_time = await convert_s(int(play_record[1]))
                 page_data += f'{medal}**第{cn2an.an2cn(rank)}名** | [{emby_name}](https://www.google.com/search?q={tg})\n' \
@@ -92,16 +89,16 @@ class Uplaysinfo:
         play_button = await plays_list_button(n, 1, days)
         send = await bot.send_photo(chat_id=group[0], photo=bot_photo, caption=a[0], reply_markup=play_button)
         if uplays and _open.uplays:
-            if sql_update_embys(some_list=ls, method='iv'):
+            if sql_credit_playback(ls):
                 text = f'**自动将观看时长转换为{sakura_b}**\n\n'
-                for i in ls:
-                    text += f'[{i[2]}](tg://user?id={i[0]}) 获得了 {i[3]} {sakura_b}奖励\n'
+                for tg, name, points in ls:
+                    text += f'[{name}](tg://user?id={tg}) 获得了 {points} {sakura_b}奖励\n'
                 n = 4096
                 chunks = [text[i:i + n] for i in range(0, len(text), n)]
                 for c in chunks:
                     await bot.send_message(chat_id=group[0],
                                            text=c + f'\n⏱️ 当前时间 - {datetime.now().strftime("%Y-%m-%d")}')
-                LOGGER.info(f'【userplayrank】： ->成功 数据库执行批量操作{ls}')
+                LOGGER.info(f'【userplayrank】观影奖励已入账 {len(ls)} 人')
             else:
                 await send.reply(f'**🎂！！！为用户增加{sakura_b}出错啦** @工程师看看吧~ ')
                 LOGGER.error(f'【userplayrank】：-？失败 数据库执行批量操作{ls}')
