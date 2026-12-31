@@ -111,6 +111,14 @@ def _redeem_renew_code_atomic(register_code: str, user_id: int):
         }
 
 
+async def _issuer_name(tg):
+    try:
+        first = await bot.get_chat(tg)
+        return f'[{first.first_name}](tg://user?id={tg})'
+    except Exception:
+        return str(tg)
+
+
 async def rgs_code(_, msg, register_code):
     # 白名单码独立于注册开关，优先处理
     if is_whitelist_code(register_code):
@@ -131,11 +139,7 @@ async def rgs_code(_, msg, register_code):
             return await sendMessage(msg, "🌟 您已是白名单用户，无需重复激活。")
         if result["status"] != "ok":
             return await sendMessage(msg, "⚠️ 未知错误，请稍后重试。")
-        try:
-            first = await bot.get_chat(result["issuer_tg"])
-            issuer_name = f'[{first.first_name}](tg://user?id={result["issuer_tg"]})'
-        except Exception:
-            issuer_name = str(result["issuer_tg"])
+        issuer_name = await _issuer_name(result["issuer_tg"])
         user_link = f'[{msg.from_user.first_name}](tg://user?id={msg.from_user.id})'
         masked = register_code[:-7] + "░" * 7
         wh_text = random.choice(Yulv.load_yulv().wh_msg)
@@ -175,25 +179,30 @@ async def rgs_code(_, msg, register_code):
             if result["status"] != "ok":
                 return await sendMessage(msg, "⚠️ 未知错误，请稍后重试。")
 
+            restored = True
             if result["restore_policy"]:
                 try:
-                    await emby.emby_change_policy(emby_id=result["embyid"], disable=False)
-                except Exception as e:
-                    LOGGER.error(f"【续期码】恢复账户策略失败: {e}")
+                    restored = await emby.emby_change_policy(emby_id=result["embyid"], disable=False)
+                except Exception:
+                    restored = False
 
-            first = await bot.get_chat(result["issuer_tg"])
             ex_new = result["ex_new"]
             us1 = result["days"]
-            if result["restore_policy"]:
+            issuer_name = await _issuer_name(result["issuer_tg"]) if restored else None
+            if not restored:
+                LOGGER.error(f"【续期码】已加时，恢复账户策略失败，需人工处理 tg={msg.from_user.id}")
+                await sendMessage(msg, f'⚠️ 已续期至 {ex_new:%Y-%m-%d %H:%M:%S}，但未能确认恢复播放。'
+                                       '请联系管理员核对，无需再次兑换。')
+            elif result["restore_policy"]:
                 await sendMessage(
                     msg,
-                    f'🎊 少年郎，恭喜你，已收到 [{first.first_name}](tg://user?id={result["issuer_tg"]}) 的{us1}天🎁\n'
+                    f'🎊 少年郎，恭喜你，已收到 {issuer_name} 的{us1}天🎁\n'
                     f'__已解封账户并延长到期时间至(以当前时间计)__\n到期时间：{ex_new.strftime("%Y-%m-%d %H:%M:%S")}',
                 )
             else:
                 await sendMessage(
                     msg,
-                    f'🎊 少年郎，恭喜你，已收到 [{first.first_name}](tg://user?id={result["issuer_tg"]}) 的{us1}天🎁\n到期时间：{ex_new}__',
+                    f'🎊 少年郎，恭喜你，已收到 {issuer_name} 的{us1}天🎁\n到期时间：{ex_new}__',
                 )
             new_code = register_code[:-7] + "░" * 7
             await sendMessage(
@@ -227,12 +236,12 @@ async def rgs_code(_, msg, register_code):
         if result["status"] != "ok":
             return await sendMessage(msg, "⚠️ 未知错误，请稍后重试。")
 
-        first = await bot.get_chat(result["issuer_tg"])
+        issuer_name = await _issuer_name(result["issuer_tg"])
         us1 = result["days"]
         await sendPhoto(
             msg,
             photo=bot_photo,
-            caption=f'🎊 少年郎，恭喜你，已经收到了 [{first.first_name}](tg://user?id={result["issuer_tg"]}) 发送的邀请注册资格\n\n请选择你的选项~',
+            caption=f'🎊 少年郎，恭喜你，已经收到了 {issuer_name} 发送的邀请注册资格\n\n请选择你的选项~',
             buttons=register_code_ikb,
         )
         new_code = register_code[:-7] + "░" * 7
