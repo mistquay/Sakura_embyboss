@@ -80,7 +80,8 @@ def _count_user_product(session, tg: int, product_id: int) -> int:
 
 
 def create_order(tg: int, product_id: int, action: str, pay_channel: Optional[str] = None,
-                 pay_type: Optional[str] = None) -> Tuple[str, Optional[PayOrder]]:
+                 pay_type: Optional[str] = None, *, expected: Optional[PayProduct] = None
+                 ) -> Tuple[str, Optional[PayOrder]]:
     """
     一个事务里：读商品 → 每人限购 → 预占库存 → 写 pending 订单（快照商品名称、类型、时长、价格）。
     返回 (CREATE_*, 订单)。订单号极小概率撞主键时重试。
@@ -89,10 +90,16 @@ def create_order(tg: int, product_id: int, action: str, pay_channel: Optional[st
     for _ in range(3):
         with Session() as session:
             try:
-                product = session.query(PayProduct).filter(PayProduct.id == product_id).first()
+                product = session.get(PayProduct, product_id, with_for_update=True)
                 if product is None or not product.enabled:
                     session.rollback()
                     return CREATE_NOT_FOUND, None
+                # 资格检查的动作、通道门槛与落库商品必须属于同一版本。库存单独按实时值判断。
+                if expected is not None and any(
+                        getattr(product, field) != getattr(expected, field)
+                        for field in ("kind", "server_id", "name", "price", "days", "per_user_limit")):
+                    LOGGER.warning(f"创建订单期间商品已变更 product={product_id}")
+                    return CREATE_ERROR, None
                 if product.per_user_limit is not None and \
                         _count_user_product(session, tg, product_id) >= product.per_user_limit:
                     session.rollback()

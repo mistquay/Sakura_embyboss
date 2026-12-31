@@ -277,3 +277,50 @@ def test_product_field_parsers():
         sql_pay.parse_days("0")
     assert sql_pay.parse_optional_int("-", "库存") is None and sql_pay.parse_optional_int("5", "库存") == 5
     assert sql_pay.parse_kind("通用") == "any"
+
+
+def test_gateway_result_write_failure_releases_stock(db, pay, gateway, monkeypatch):
+    add_user(129)
+    product = add_product(stock=2)
+    monkeypatch.setattr(db.order, "set_order_payment", lambda *args: False)
+    with pytest.raises(service.PaymentError):
+        start(129, product.id, gateway)
+    no = gateway.created[0]["out_trade_no"]
+    assert db.order.get_order(no).status == "failed"
+    assert db.pay.get_product(product.id).stock == 2
+    assert run(service.handle_paid(no, "T", str(product.price), "alipay", {}, service.SOURCE_NOTIFY)) == service.RESULT_PAID
+    assert db.pay.get_product(product.id).stock == 1
+
+
+def test_paid_before_gateway_response_is_not_closed(db, pay, gateway, monkeypatch):
+    add_user(129)
+    product = add_product(stock=2)
+    create = gateway.create_order
+
+    async def pay_first(**kwargs):
+        result = await create(**kwargs)
+        status = await service.handle_paid(kwargs["out_trade_no"], "confirmed", str(kwargs["amount"]),
+                                           "alipay", {}, service.SOURCE_NOTIFY)
+        assert status == service.RESULT_PAID
+        return result
+
+    monkeypatch.setattr(gateway, "create_order", pay_first)
+    order = start(129, product.id, gateway).order
+    assert order.status == "paid" and order.trade_no == "confirmed"
+    assert db.pay.get_product(product.id).stock == 1
+
+
+def test_product_changed_between_validation_and_stock_reservation(db, pay, gateway, monkeypatch):
+    add_user(129)
+    product = add_product(kind="register", stock=2)
+    create = db.order.create_order
+
+    def change(*args, **kwargs):
+        assert db.pay.update_product(product.id, kind="renew")
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(db.order, "create_order", change)
+    with pytest.raises(service.PaymentError):
+        start(129, product.id, gateway)
+    assert gateway.created == [] and not db.order.get_user_orders(129)
+    assert db.pay.get_product(product.id).stock == 2

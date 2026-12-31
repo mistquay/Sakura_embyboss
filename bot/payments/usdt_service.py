@@ -71,7 +71,7 @@ async def start_usdt_order(tg: int, product_id: int, trade_type: str, gateway=No
             LOGGER.info(f"用户已有待支付 USDT 订单，复用 out_trade_no={log_safe(reused.order.out_trade_no)} tg={tg}")
             return reused
         status, order = await asyncio.to_thread(sql_pay_order.create_order, tg, product.id, action,
-                                                CHANNEL_USDT, trade_type)
+                                                CHANNEL_USDT, trade_type, expected=product)
         if status == sql_pay_order.CREATE_SOLD_OUT:
             raise service.OrderRefused("这个商品已售罄。")
         if status == sql_pay_order.CREATE_LIMIT:

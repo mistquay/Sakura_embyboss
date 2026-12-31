@@ -610,3 +610,18 @@ def test_usdt_caption_and_buttons(db, upay, bep):
     flat = [b for row in kb.inline_keyboard for b in row]
     assert [b.copy_text for b in flat if b.copy_text] == [TRON_ADDR, "7.07"]
     assert flat[-1].callback_data == f"pay:x:{o.out_trade_no}"
+
+
+def test_price_change_before_reservation_rechecks_usdt_threshold(db, upay, bep, monkeypatch):
+    add_user(303, embyid="e303", lv="b", ex=datetime.now() + timedelta(days=3))
+    product = add_product(kind="renew", days=90, price="60.00", stock=1)
+    create = db.order.create_order
+
+    def change(*args, **kwargs):
+        assert db.pay.update_product(product.id, price=Decimal("10.00"))
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(db.order, "create_order", change)
+    with pytest.raises(service.PaymentError):
+        run(service.start_order(303, product.id, TRC, gateway=bep))
+    assert not bep.created and db.pay.get_product(product.id).stock == 1

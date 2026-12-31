@@ -383,7 +383,8 @@ async def start_order(tg: int, product_id: int, pay_type: str,
         if reused is not None:
             LOGGER.info(f"用户已有待支付订单，复用 out_trade_no={log_safe(reused.order.out_trade_no)} tg={tg}")
             return reused
-        status, order = await asyncio.to_thread(sql_pay_order.create_order, tg, product.id, action)
+        status, order = await asyncio.to_thread(sql_pay_order.create_order, tg, product.id, action,
+                                                expected=product)
         if status == sql_pay_order.CREATE_SOLD_OUT:
             raise OrderRefused("这个商品已售罄。")
         if status == sql_pay_order.CREATE_LIMIT:
@@ -400,13 +401,18 @@ async def start_order(tg: int, product_id: int, pay_type: str,
                 raise PaymentError("订单缺少商品编号")
             result = await gateway.create_order(out_trade_no=no, pay_type=pay_type, name=order.goods_no,
                                                 amount=order.amount, notify_url=notify_url, clientip=pay.clientip)
+            saved = await asyncio.to_thread(sql_pay_order.set_order_payment, no, result.trade_no, pay_type,
+                                            result.kind, result.value)
+            if not saved:
+                # 回调可能先于下单响应到达。已付款的订单照常交付，不覆盖回调保存的信息。
+                current = await asyncio.to_thread(sql_pay_order.get_order, no)
+                if not current or current.status not in (STATUS_PAID, STATUS_FULFILLED):
+                    raise PaymentError("保存支付信息失败")
         except Exception as e:
             to_status = STATUS_REJECTED if isinstance(e, PaymentGatewayRejected) else STATUS_FAILED
             closed = await asyncio.to_thread(sql_pay_order.close_order, no, to_status)
             LOGGER.warning(f"网关下单失败，订单置为 {to_status}={closed} out_trade_no={log_safe(no)}: {type(e).__name__}")
             raise
-        await asyncio.to_thread(sql_pay_order.set_order_payment, no, result.trade_no, pay_type, result.kind,
-                                result.value)
         LOGGER.info(f"下单成功 out_trade_no={log_safe(no)} goods_no={order.goods_no} tg={tg} product={product.id} "
                     f"action={action} amount={order.amount}")
         latest = await asyncio.to_thread(sql_pay_order.get_order, no)
