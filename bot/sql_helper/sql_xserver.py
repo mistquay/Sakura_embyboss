@@ -102,37 +102,59 @@ def xopen_log_add(server_id: str, tg: int, emby_name, opened_at: datetime, ex, c
             return False
 
 
+def _mark_opened(session, server_id, tg, now):
+    row = session.get(XserverHistory, (server_id, tg), with_for_update=True)
+    if row is None:
+        session.add(XserverHistory(server_id=server_id, tg=tg, first_cr=now, last_cr=now, open_count=1))
+    else:
+        row.last_cr = now
+        row.open_count = int(row.open_count or 0) + 1
+
+
 def xhist_mark(server_id: str, tg: int) -> bool:
     """开号成功时记账：无行建行为首次，有行则累加次数"""
+    try:
+        with Session.begin() as session:
+            _mark_opened(session, server_id, tg, datetime.now())
+        return True
+    except Exception as exc:
+        LOGGER.error(f"【xserver】hist_mark 失败 {server_id}/{tg}: {type(exc).__name__}")
+        return False
+
+
+def xhist_has_opened(server_id: str, tg: int, *, raise_on_error=False) -> bool:
     with Session() as session:
         try:
-            row = session.query(XserverHistory).filter(
-                XserverHistory.server_id == server_id,
-                XserverHistory.tg == tg).first()
-            now = datetime.now()
+            return session.get(XserverHistory, (server_id, tg)) is not None
+        except Exception as exc:
+            if raise_on_error:
+                raise
+            LOGGER.error(f"【xserver】hist_has_opened 失败 {server_id}/{tg}: {type(exc).__name__}")
+            return False
+
+
+def xacc_open(server_id: str, tg: int, embyid: str, name: str, pwd, pwd2, ex, pool: str,
+              grant_days: int) -> bool:
+    """远端建号成功后，账号、实际使用的资格和每人一次历史同生效或同回滚。"""
+    try:
+        with Session.begin() as session:
+            row = session.get(XserverAccount, (server_id, tg), with_for_update=True)
             if row is None:
-                session.add(XserverHistory(server_id=server_id, tg=tg,
-                                           first_cr=now, last_cr=now, open_count=1))
-            else:
-                row.last_cr = now
-                row.open_count = int(row.open_count or 0) + 1
-            session.commit()
-            return True
-        except Exception as e:
-            LOGGER.error(f"【xserver】hist_mark 失败 {server_id}/{tg}: {e}")
-            session.rollback()
-            return False
-
-
-def xhist_has_opened(server_id: str, tg: int) -> bool:
-    with Session() as session:
-        try:
-            return session.query(XserverHistory).filter(
-                XserverHistory.server_id == server_id,
-                XserverHistory.tg == tg).first() is not None
-        except Exception as e:
-            LOGGER.error(f"【xserver】hist_has_opened 失败 {server_id}/{tg}: {e}")
-            return False
+                if grant_days:
+                    return False
+                row = XserverAccount(server_id=server_id, tg=tg)
+                session.add(row)
+            if row.embyid or (row.us or 0) < grant_days:
+                return False
+            now = datetime.now()
+            row.embyid, row.name, row.pwd, row.pwd2 = embyid, name, pwd, pwd2
+            row.lv, row.cr, row.ex, row.pool = "b", now, ex, pool
+            row.us = (row.us or 0) - grant_days
+            _mark_opened(session, server_id, tg, now)
+        return True
+    except Exception as exc:
+        LOGGER.error(f"【xserver】开号写入失败 {server_id}/{tg}: {type(exc).__name__}")
+        return False
 
 
 # ---------------- quota（双池） ----------------
@@ -251,18 +273,20 @@ def xquota_pool_total(q, pool: str) -> int:
 
 # ---------------- account ----------------
 
-def xacc_get(server_id: str, tg: int):
+def xacc_get(server_id: str, tg: int, *, raise_on_error=False):
     with Session() as session:
         try:
             return session.query(XserverAccount).filter(
                 XserverAccount.server_id == server_id,
                 XserverAccount.tg == tg).first()
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_get 失败 {server_id}/{tg}: {e}")
+            if raise_on_error:
+                raise
+            LOGGER.error(f"【xserver】acc_get 失败 {server_id}/{tg}: {type(e).__name__}")
             return None
 
 
-def xacc_get_any(server_id: str, key):
+def xacc_get_any(server_id: str, key, *, raise_on_error=False):
     """按 embyid / name / tg 模糊定位账号（管理查询用）"""
     with Session() as session:
         try:
@@ -272,7 +296,9 @@ def xacc_get_any(server_id: str, key):
             return q.filter(or_(XserverAccount.name == key,
                                 XserverAccount.embyid == key)).first()
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_get_any 失败 {server_id}/{key}: {e}")
+            if raise_on_error:
+                raise
+            LOGGER.error(f"【xserver】acc_get_any 失败 {server_id}: {type(e).__name__}")
             return None
 
 

@@ -143,6 +143,55 @@ def group_notices():
 # ---------------- 资格矩阵 ----------------
 
 class EligibilityTests(unittest.TestCase):
+    def test_open_history_db_failure_keeps_grant_and_slot(self):
+        from sqlalchemy import event
+        for failure in ("read", "write"):
+            with self.subTest(failure=failure):
+                setup_server(allow_reopen=False)
+                add_main(601, embyid=None, lv="d")
+                sx.xacc_grant("test", 601, 8)
+                svc = FakeService()
+                patch_service(svc)
+                engine = sx.Session.kw["bind"]
+
+                def disconnect(conn, cursor, statement, *args):
+                    if "xserver_history" in statement and statement.startswith(
+                            "SELECT" if failure == "read" else "INSERT"):
+                        raise ConnectionError("offline")
+
+                event.listen(engine, "before_cursor_execute", disconnect)
+                try:
+                    ok, _ = open_account(FakeCall(601), "test", "t_one", None, "1", copied=False)
+                finally:
+                    event.remove(engine, "before_cursor_execute", disconnect)
+                self.assertFalse(ok)
+                self.assertFalse(sx.xacc_get("test", 601).embyid)
+                self.assertEqual(sx.xacc_get("test", 601).us, 8)
+                self.assertEqual(sx.xquota_get("test").used_open, 0)
+                if failure == "read":
+                    self.assertFalse(svc.calls)
+                else:
+                    self.assertEqual(svc.deleted, ["ID-t_one"])
+
+    def test_open_preserves_grants_received_during_network_wait(self):
+        for success in (True, False):
+            with self.subTest(success=success):
+                setup_server()
+                add_main(602, embyid=None, lv="d")
+                sx.xacc_grant("test", 602, 8)
+                svc = FakeService(create_ok=success)
+                patch_service(svc)
+                create = svc.emby_create_x
+
+                async def grant_then_create(**kwargs):
+                    sx.xacc_grant("test", 602, 3)
+                    return await create(**kwargs)
+
+                svc.emby_create_x = grant_then_create
+                ok, _ = open_account(FakeCall(602), "test", "t_grant", None, "1", copied=False)
+                self.assertEqual(ok, success)
+                self.assertEqual(sx.xacc_get("test", 602).us, 3 if success else 11)
+
     def test_matrix(self):
         xc = setup_server()
         main_ok = types.SimpleNamespace(embyid="E", lv="b", iv=100)

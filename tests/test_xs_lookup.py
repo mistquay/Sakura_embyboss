@@ -246,10 +246,10 @@ def test_write_account_records_open_log(xs, monkeypatch):
     monkeypatch.delitem(sys.modules, "bot.modules.panel.xserver_panel", raising=False)
     xp = importlib.import_module("bot.modules.panel.xserver_panel")
     from bot.sql_helper import Session
-    from bot.sql_helper.sql_xserver import XserverOpenLog, xacc_grant, xacc_get
+    from bot.sql_helper.sql_xserver import XserverOpenLog, xacc_grant
     from bot.sql_helper.sql_tg_profile import get_profile
     xacc_grant(SID, 920, 7)
-    ok = xp._write_account(SID, 920, xacc_get(SID, 920), "e920", "t_new", "p", "q",
+    ok = xp._write_account(SID, 920, "e920", "t_new", "p", "q",
                            datetime.now() + timedelta(days=7), "open", channel="grant", days=7,
                            user=SimpleNamespace(id=920, username="new920", first_name="新"))
     assert ok

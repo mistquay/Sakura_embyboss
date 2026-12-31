@@ -31,10 +31,10 @@ from bot.func_helper.xserver import (get_service, enabled_servers,
                                      notify_xserver_opened, notify_xserver_deleted)
 from bot.schemas import Xserver
 from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby_by_tg
-from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_add, xacc_update,
+from bot.sql_helper.sql_xserver import (xacc_get, xacc_get_any, xacc_open,
                                         xacc_release, xquota_get, xquota_take, xquota_give,
                                         xquota_pool_used, xquota_pool_total,
-                                        xhist_mark, xhist_has_opened, xopen_log_add,
+                                        xhist_has_opened, xopen_log_add,
                                         POOL_MAIN, POOL_OPEN)
 
 # 用户名禁用字符：空白 + markdown/Emby 敏感符号
@@ -275,9 +275,9 @@ async def xs_home_show(_, call, sid: str, answer: bool = True):
 # ---------------- 开号公共逻辑 ----------------
 
 async def _rollback(tg: int, sid: str, cost: int, paid_iv: bool,
-                    embyid_created: str = None, restore_us: int = None,
+                    embyid_created: str = None,
                     pool: str = POOL_MAIN):
-    """失败回滚链：远端半成品 → 积分/资格 → 名额；返回是否全部成功。"""
+    """失败回滚链：远端半成品 → 积分 → 名额；返回是否全部成功。"""
     ok = True
     if embyid_created:
         svc = get_service(sid)
@@ -288,14 +288,11 @@ async def _rollback(tg: int, sid: str, cost: int, paid_iv: bool,
         points_ok = bool(main and sql_update_emby(
             Emby.tg == tg, iv=int(main.iv or 0) + cost))
         ok = points_ok and ok
-    if restore_us is not None:
-        grant_ok = xacc_update(sid, tg, us=restore_us)
-        ok = grant_ok and ok
     quota_ok = xquota_give(sid, pool)
     ok = quota_ok and ok
     if not ok:
         LOGGER.error(f'【xserver】开号回滚未完全成功 sid={sid} tg={tg} pool={pool} '
-                     f'paid_iv={paid_iv} restore_us={restore_us is not None}')
+                     f'paid_iv={paid_iv}')
     return ok
 
 
@@ -309,16 +306,12 @@ def _rollback_notice(kind: str, cost: int, days: int, rollback_ok: bool) -> str:
     return '\n\n↩️ 名额已释放，本次未产生消费。'
 
 
-def _write_account(sid: str, tg: int, pending, eid, name, pwd, pwd2, ex, pool: str,
+def _write_account(sid: str, tg: int, eid, name, pwd, pwd2, ex, pool: str,
                    channel: str = None, days: int = None, user=None) -> bool:
     """把资格待用行转正，或新建账号行；均记录占用的名额池，并记开号历史"""
-    if pending is not None:
-        ok = xacc_update(sid, tg, embyid=eid, name=name, pwd=pwd, pwd2=pwd2,
-                         lv='b', cr=datetime.now(), ex=ex, us=0, pool=pool)
-    else:
-        ok = xacc_add(sid, tg, eid, name, pwd, pwd2, ex, pool=pool)
+    grant_days = int(days) if channel == 'grant' else 0
+    ok = xacc_open(sid, tg, eid, name, pwd, pwd2, ex, pool, grant_days)
     if ok:
-        xhist_mark(sid, tg)
         _record_open(sid, tg, name, ex, channel, days, user)
     return ok
 
@@ -377,7 +370,13 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
     main = sql_get_emby_by_tg(tg)
     if main is None:
         return False, '⚠️ 数据库没有你，请重新 /start录入'
-    a = xacc_get(sid, tg)
+    try:
+        a = xacc_get(sid, tg, raise_on_error=True)
+        opened = not xc.allow_reopen and xhist_has_opened(sid, tg, raise_on_error=True)
+        other = xacc_get_any(sid, want_name, raise_on_error=True)
+    except Exception as exc:
+        LOGGER.warning(f'【xserver】开号前查询失败：{type(exc).__name__}')
+        return False, '⚠️ 暂时无法核对账号，请稍后重试。'
     if a and a.embyid:
         return False, '💦 你在该服务器已有账号，请勿重复开号'
 
@@ -390,18 +389,19 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
 
     # 复开限制：服务器设了「每人一次」时，开过号的人不能再开，用资格（兑换码 / 管理员发放 / 付费购买）也一样。
     # 资格本身随时可以兑换或购买，只是在这台服开不了号。
-    if not xc.allow_reopen and xhist_has_opened(sid, tg):
+    if opened:
         return False, ('🚫 体验服账号**每人只限体验一次**，你的历史体验已结束，\n'
                        '名额请留给其他小伙伴。如需再次体验请联系管理员。')
 
+    if other is not None and other.tg != tg:
+        return False, '❌ 该用户名已被占用，请换一个'
     pool = _pool_of(main)
     pool_name = '主服用户' if pool == POOL_MAIN else '开放池'
     if not xquota_take(sid, pool):
         return False, f'**🚫 很抱歉，{xc.name}的{pool_name}名额已满。**'
 
-    # 资格通道：有效期=资格天数并即时消耗；其他通道：服务器默认天数
+    # 资格通道：有效期=资格天数，落库时再扣减；其他通道：服务器默认天数
     days = int(a.us or 0) if kind == 'grant' else xc.expire_days
-    restore_us = int(a.us or 0) if kind == 'grant' else None
 
     paid_iv = False
     if kind == 'points':
@@ -413,43 +413,23 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
                       '本次未扣除积分，但名额释放异常，请联系管理员。')
             return False, f'❌ 扣分失败，请稍后重试。\n\n{suffix}'
         paid_iv = True
-    if kind == 'grant':
-        if not xacc_update(sid, tg, us=0):
-            quota_ok = xquota_give(sid, pool)
-            if not quota_ok:
-                LOGGER.error(f'【xserver】资格锁定失败后名额释放失败 sid={sid} tg={tg} pool={pool}')
-            suffix = ('资格未消耗，名额已释放。' if quota_ok else
-                      '资格未消耗，但名额释放异常，请联系管理员。')
-            return False, f'❌ 开号资格锁定失败，请稍后重试。\n\n{suffix}'
-
     if want_pwd is None:
         want_pwd = await pwd_create(8)
 
-    # 名字被其他 bot 用户占用则拒绝（防收编他人账号）
-    other = xacc_get_any(sid, want_name)
-    if other is not None and other.tg != tg:
-        rollback_ok = await _rollback(tg, sid, cost, paid_iv,
-                                      restore_us=restore_us, pool=pool)
-        return False, ('❌ 该用户名已被占用，请换一个' +
-                       _rollback_notice(kind, cost, days, rollback_ok))
-
     ex = datetime.now() + timedelta(days=days)
-    pending = a  # 可能为 None 或资格待用行
 
     # 远端同名残留（管理员手建 / 上次删除失败）→ 验主体验密后收编
     ok_u, uinfo = await svc.get_emby_user_by_name(want_name)
     if ok_u and isinstance(uinfo, dict) and uinfo.get("Id"):
         eid = str(uinfo["Id"])
         if not await svc.emby_reset(eid, want_pwd):
-            rollback_ok = await _rollback(tg, sid, cost, paid_iv,
-                                          restore_us=restore_us, pool=pool)
+            rollback_ok = await _rollback(tg, sid, cost, paid_iv, pool=pool)
             return False, ('❌ 收编同名残留账号失败，请联系管理员' +
                            _rollback_notice(kind, cost, days, rollback_ok))
         await svc.emby_change_policy(eid, disable=False)
-        if not _write_account(sid, tg, pending, eid, want_name, want_pwd, want_pwd2, ex, pool,
+        if not _write_account(sid, tg, eid, want_name, want_pwd, want_pwd2, ex, pool,
                               channel=kind, days=days, user=call.from_user):
-            rollback_ok = await _rollback(tg, sid, cost, paid_iv,
-                                          restore_us=restore_us, pool=pool)
+            rollback_ok = await _rollback(tg, sid, cost, paid_iv, pool=pool)
             return False, ('❌ 数据库写入失败，请稍后重试。' +
                            _rollback_notice(kind, cost, days, rollback_ok))
         LOGGER.info(f'【xserver】开号(收编/{pool}) {xc.name} {want_name} -> tg={tg} '
@@ -461,17 +441,15 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
 
     result = await svc.emby_create_x(name=want_name, days=days, password=want_pwd)
     if not result:
-        rollback_ok = await _rollback(tg, sid, cost, paid_iv,
-                                      restore_us=restore_us, pool=pool)
+        rollback_ok = await _rollback(tg, sid, cost, paid_iv, pool=pool)
         return False, ('**- ❎ 已有此账户名，请重新输入\n'
                        '- ❔ 或检查用户名有无特殊字符\n'
                        f'- ❔ 或 {xc.name} 服务器连接不通，会话已结束！**' +
                        _rollback_notice(kind, cost, days, rollback_ok))
     eid, pwd, ex = result
-    if not _write_account(sid, tg, pending, eid, want_name, pwd, want_pwd2, ex, pool,
+    if not _write_account(sid, tg, eid, want_name, pwd, want_pwd2, ex, pool,
                           channel=kind, days=days, user=call.from_user):
-        rollback_ok = await _rollback(tg, sid, cost, paid_iv, embyid_created=eid,
-                                      restore_us=restore_us, pool=pool)
+        rollback_ok = await _rollback(tg, sid, cost, paid_iv, embyid_created=eid, pool=pool)
         return False, ('❌ 数据库写入失败，请稍后重试。' +
                        _rollback_notice(kind, cost, days, rollback_ok))
     LOGGER.info(f'【xserver】开号({pool}) {xc.name} {want_name} -> tg={tg} '
