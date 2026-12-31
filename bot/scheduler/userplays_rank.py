@@ -6,7 +6,8 @@ from bot import bot, bot_photo, group, sakura_b, LOGGER, ranks, _open
 from bot.func_helper.emby import emby
 from bot.func_helper.utils import convert_to_beijing_time, convert_s, cache, get_users, tem_deluser
 from bot.sql_helper import Session
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_embys, Emby, sql_update_emby
+from bot.func_helper.concurrency import get_user_lock
+from bot.sql_helper.sql_emby import sql_get_emby_by_embyid, sql_update_embys, Emby, sql_update_emby
 from bot.func_helper.fix_bottons import plays_list_button
 
 
@@ -113,51 +114,49 @@ class Uplaysinfo:
         from bot import config
         activity_check_days = config.activity_check_days
         msg = f'正在执行**{activity_check_days}天活跃检测**...\n'
+        seen = set()
         for user in users:
-            # 数据库先找
-            e = sql_get_emby(tg=user["Name"])
-            if e is None:
+            eid = user.get("Id") if isinstance(user, dict) else None
+            if not isinstance(eid, str) or not eid or eid in seen:
                 continue
-
-            elif e.lv == 'c':
-                last_activity = user.get("LastActivityDate")
-                if not last_activity:
-                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 缺少 LastActivityDate，跳过删除")
+            seen.add(eid)
+            try:
+                ac_date = convert_to_beijing_time(user.get("LastActivityDate"))
+            except (TypeError, ValueError, OverflowError):
+                LOGGER.warning("【活跃检测】缺少有效的 LastActivityDate，跳过")
+                continue
+            candidate = sql_get_emby_by_embyid(eid)
+            if candidate is None or candidate.lv not in ('b', 'c'):
+                continue
+            async with get_user_lock(candidate.tg):
+                e = sql_get_emby_by_embyid(eid)
+                if not e or e.tg != candidate.tg or e.lv != candidate.lv:
                     continue
-                try:
-                    ac_date = convert_to_beijing_time(last_activity)
-                except (TypeError, ValueError):
-                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 的 LastActivityDate 无法解析，跳过删除")
-                    continue
-                if ac_date + timedelta(days=15) < now:
-                    if await emby.emby_del(emby_id=e.embyid):
-                        sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
-                                        cr=None, ex=None)
-                        tem_deluser()
-                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
-                        LOGGER.info(f"【活跃检测】- 删除账户 {user['Name']} #id{e.tg}")
-                    else:
-                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
-                        LOGGER.info(f"【活跃检测】- 删除账户失败 {user['Name']} #id{e.tg}")
-            elif e.lv == 'b':
-                last_activity = user.get("LastActivityDate")
-                if not last_activity:
-                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 缺少 LastActivityDate，跳过禁用")
-                    continue
-                try:
-                    ac_date = convert_to_beijing_time(last_activity)
-                except (TypeError, ValueError):
-                    LOGGER.warning(f"【活跃检测】- 用户 {user.get('Name', e.name)} 的 LastActivityDate 无法解析，跳过禁用")
-                    continue
-
-                if ac_date + timedelta(days=activity_check_days) < now:
-                    if await emby.emby_change_policy(emby_id=user["Id"], disable=True):
-                        sql_update_emby(Emby.embyid == user["Id"], lv='c')
-                        msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
-                        LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：{activity_check_days}天未活跃")
-                    else:
-                        msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
-                        LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：禁用失败啦！检查emby连通性")
+                match = (Emby.tg == e.tg) & (Emby.embyid == eid) & (Emby.lv == e.lv)
+                if e.lv == 'c':
+                    if ac_date < now - timedelta(days=15):
+                        if await emby.emby_del(emby_id=e.embyid):
+                            if not sql_update_emby(match, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
+                                                   cr=None, ex=None):
+                                LOGGER.error(f'【活跃检测】远端已删除，本地清理失败 tg={e.tg}')
+                                continue
+                            tem_deluser()
+                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
+                            LOGGER.info(f"【活跃检测】- 删除账户 {e.name} #id{e.tg}")
+                        else:
+                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
+                            LOGGER.info(f"【活跃检测】- 删除账户失败 {e.name} #id{e.tg}")
+                elif e.lv == 'b':
+                    if ac_date < now - timedelta(days=activity_check_days):
+                        if await emby.emby_change_policy(emby_id=e.embyid, disable=True):
+                            if not sql_update_emby(match, lv='c'):
+                                LOGGER.error(f'【活跃检测】远端已禁用，本地更新失败 tg={e.tg}')
+                                continue
+                            msg += f"**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
+                            LOGGER.info(f"【活跃检测】- 禁用账户 {e.name} #id{e.tg}：{activity_check_days}天未活跃")
+                        else:
+                            msg += f"**🎂活跃检测** - [{e.name}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
+                            LOGGER.info(f"【活跃检测】- 禁用账户 {e.name} #id{e.tg}：禁用失败啦！检查emby连通性")
         msg += '**活跃检测结束**\n'
         n = 1000
         chunks = [msg[i:i + n] for i in range(0, len(msg), n)]

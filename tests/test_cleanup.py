@@ -83,6 +83,53 @@ def test_partition_failure_retries_next_run(jobs, failure, request):
 
 
 @pytest.fixture
+def activity(jobs, monkeypatch):
+    monkeypatch.setitem(sys.modules, "bot.func_helper.fix_bottons", NS(plays_list_button=AsyncMock()))
+    monkeypatch.setattr(bot.config, "activity_check_days", 7, raising=False)
+    monkeypatch.setattr(bot._open, "tem", 2)
+    jobs.media.users = AsyncMock()
+    return jobs.load("scheduler/userplays_rank").Uplaysinfo
+
+
+@pytest.mark.parametrize("lv", ["b", "c"])
+def test_activity_uses_media_id_even_for_numeric_names(jobs, activity, lv):
+    add_user(10, "other", lv)
+    add_user(11, "white", "a")
+    jobs.media.users.return_value = True, [
+        {"Id": "white", "Name": "10", "LastActivityDate": "2000-01-01T00:00:00.1234567Z"}]
+    run(activity.check_low_activity())
+    jobs.media.emby_del.assert_not_awaited()
+    jobs.media.emby_change_policy.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", ["2026-12-31T16:15:00Z", "2026-12-31T16:15:00",
+                                   "2027-01-01T01:15:00.0000000+09:00", "2026-12-31T08:15:00.0-08:00"])
+def test_activity_timestamp_respects_offset_and_midnight(activity, value):
+    from bot.func_helper.utils import convert_to_beijing_time
+    got = convert_to_beijing_time(value)
+    assert got.strftime("%Y-%m-%d %H:%M %z") == "2027-01-01 00:15 +0800"
+
+
+def test_activity_skips_bad_dates_and_checks_remaining_accounts(jobs, activity):
+    for tg in range(10, 14):
+        add_user(tg, f"m{tg}", "b")
+    jobs.media.users.return_value = True, [
+        {"Id": f"m{tg}", "Name": f"u{tg}", "LastActivityDate": value}
+        for tg, value in enumerate([123, "2001-01-01", "2001-01-01T00:00:00.broken", "2001-01-01T00:00:00Z"], 10)]
+    run(activity.check_low_activity())
+    jobs.media.emby_change_policy.assert_awaited_once_with(emby_id="m13", disable=True)
+
+
+def test_activity_duplicate_does_not_delete_just_disabled_account(jobs, activity):
+    add_user(10, "m10", "b")
+    jobs.media.users.return_value = True, [
+        {"Id": "m10", "Name": "u10", "LastActivityDate": "2001-01-01T00:00:00.00Z"}] * 2
+    run(activity.check_low_activity())
+    jobs.media.emby_change_policy.assert_awaited_once()
+    jobs.media.emby_del.assert_not_awaited()
+
+
+@pytest.fixture
 def sync(jobs):
     mod = jobs.load("modules/commands/syncs")
     mod.deleteMessage = mod.sendPhoto = mod.sendMessage = AsyncMock()

@@ -1,3 +1,5 @@
+import re
+
 import pytz
 
 from bot import bot, _open, save_config, owners, admins, bot_name, ranks, schedall, group, config
@@ -227,13 +229,15 @@ def convert_runtime(RunTimeTicks: int):
 
 
 def convert_to_beijing_time(original_date):
-    original_date = original_date.split(".")[0].replace('T', ' ')
-    dt = datetime.strptime(original_date, "%Y-%m-%d %H:%M:%S") + timedelta(hours=8)
-    # 使用pytz.timezone函数获取北京时区对象
-    beijing_tz = pytz.timezone("Asia/Shanghai")
-    # 使用beijing_tz.localize函数将dt对象转换为有时区的对象
-    dt = beijing_tz.localize(dt)
-    return dt
+    """Emby 无偏移时按 UTC 处理；兼容 .NET 七位小数和 Python 3.10。"""
+    match = re.fullmatch(r'(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(Z|[+-]\d\d:\d\d)?',
+                         original_date)
+    if not match:
+        raise ValueError("无效的活跃时间")
+    stamp, fraction, offset = match.groups()
+    dt = datetime.strptime(stamp.replace(' ', 'T') + '.' + (fraction or '0')[:6] + (offset or 'Z'),
+                           '%Y-%m-%dT%H:%M:%S.%f%z')
+    return dt.astimezone(pytz.timezone("Asia/Shanghai"))
 
 
 @cache.memoize(ttl=300)
