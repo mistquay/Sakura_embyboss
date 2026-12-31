@@ -1,15 +1,17 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from pyrogram import filters
 from pyrogram.types import CallbackQuery
 
 from bot import bot, prefixes, LOGGER, emby_line, owners, admins, bot_photo, schedall, config
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.fix_bottons import uinfo_ikb, uinfo_delete_confirm_ikb, close_it_ikb
 from bot.func_helper.msg_utils import sendMessage, editMessage, sendPhoto, callAnswer
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_embyid, sql_get_emby_by_tg, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_account_exact, sql_get_emby_by_tg, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2, sql_add_emby2, sql_update_emby2
 from bot.sql_helper.sql_emby2 import Emby2
 
@@ -62,6 +64,32 @@ async def login_account(_, msg):
                 f"【创建非tg账户】：管理员 {msg.from_user.first_name}[{msg.from_user.id}] - 建立了账户 {name}，有效期{days}天 ")
 
 
+@asynccontextmanager
+async def _locked_account(**where):
+    candidate = sql_get_account_exact(**where)
+    if not candidate or not candidate.embyid:
+        yield None
+        return
+    key = getattr(candidate, 'tg', ('emby2', candidate.embyid))
+    async with get_user_lock(key):
+        current = sql_get_account_exact(**where)
+        if (not current or current.embyid != candidate.embyid
+                or getattr(current, 'tg', None) != getattr(candidate, 'tg', None)):
+            yield None
+        else:
+            yield current
+
+
+def _clear_deleted_account(e):
+    if isinstance(e, Emby2):
+        return sql_delete_emby2(e.embyid)
+    return sql_update_emby((Emby.tg == e.tg) & (Emby.embyid == e.embyid),
+                           lv='d', name=None, embyid=None, cr=None, ex=None, pwd=None, pwd2=None)
+
+
+_DB_WARNING = '⚠️ 媒体服已操作，数据库更新未确认，请核对账户状态。'
+
+
 # 删除指定用户名账号命令
 @bot.on_message(filters.command('urm', prefixes) & admins_on_filter)
 async def urm_user(_, msg):
@@ -72,18 +100,14 @@ async def urm_user(_, msg):
         return await asyncio.gather(editMessage(reply,
                                                 "🔔 **使用格式：**/urm [emby用户名]，此命令用于删除指定用户名的用户"),
                                     msg.delete())
-    e = sql_get_emby(tg=b)
-    stats = None
-    if not e:
-        e2 = sql_get_emby2(name=b)
-        if not e2:
-            return await reply.edit(f"♻️ 没有检索到 {b} 账户，请确认重试或手动检查。")
-        e = e2
-        stats = 1
+    async with _locked_account(name=b) as e:
+        if not e:
+            return await reply.edit(f"♻️ 没有检索到唯一的 {b} 账户，请确认重试或手动检查。")
+        deleted = await emby.emby_del(emby_id=e.embyid)
+        if deleted and not _clear_deleted_account(e):
+            return await reply.edit(_DB_WARNING)
 
-    if await emby.emby_del(emby_id=e.embyid):
-        sql_update_emby(Emby.tg == e.tg, lv='d', name=None, embyid=None, cr=None,
-                        ex=None) if not stats else sql_delete_emby2(e.embyid)
+    if deleted:
         try:
             await reply.edit(
                 f'🎯 done，管理员 [{msg.from_user.first_name}](tg://user?id={msg.from_user.id})\n'
@@ -153,82 +177,55 @@ async def uun_info(_, msg, name = None):
     await asyncio.gather(sendPhoto(msg, photo=bot_photo, caption=text, buttons=uinfo_ikb(e.embyid, e.lv)), msg.delete())
 
 
-def _protected_target(call, embyid) -> bool:
-    """同 kk 面板：不能对其他管理员（含 owner）的账户出手，自己的可以。按 embyid 精确找账户主人；emby2 表的账户没有 tg，不受限。"""
-    owner_row = sql_get_emby_by_embyid(embyid)
-    tg = owner_row.tg if owner_row else None
-    return tg is not None and (tg in admins or tg in owners) and tg != call.from_user.id
-
-
-async def _reject_protected(call, embyid) -> bool:
-    if _protected_target(call, embyid):
+async def _reject_target(call, e) -> bool:
+    if not e:
+        await callAnswer(call, "❌ 未找到唯一账户，请重新查询", show_alert=True)
+        return True
+    tg = getattr(e, 'tg', None)
+    if tg is not None and (tg in admins or tg in owners) and tg != call.from_user.id:
         await callAnswer(call, '⚠️ 打咩，不可以对bot管理员出手喔，请让ta自己解决', show_alert=True)
         return True
     return False
 
 
+async def _change_enabled(call, disable):
+    embyid = call.data.split('-', 1)[1]
+    async with _locked_account(embyid=embyid) as e:
+        if await _reject_target(call, e):
+            return
+        if (e.lv == 'c') == disable:
+            text = "⚠️ 账户已是禁用状态" if disable else "⚠️ 账户当前未被禁用"
+            return await callAnswer(call, text, show_alert=True)
+        action, lv = ('禁用', 'c') if disable else ('启用', 'b')
+        if not await emby.emby_change_policy(emby_id=embyid, disable=disable):
+            return await callAnswer(call, f"❌ {action}账户失败，请检查 Emby 状态", show_alert=True)
+        if isinstance(e, Emby2):
+            saved = sql_update_emby2(Emby2.embyid == embyid, lv=lv)
+        else:
+            saved = sql_update_emby((Emby.tg == e.tg) & (Emby.embyid == embyid), lv=lv)
+    if not saved:
+        return await callAnswer(call, _DB_WARNING, show_alert=True)
+    await call.message.edit_reply_markup(reply_markup=uinfo_ikb(embyid, lv))
+    await callAnswer(call, f"✅ 账户 {e.name} 已{action}", show_alert=True)
+    LOGGER.info(f"【uinfo】管理员通过 uinfo {action}了账户 {e.name}[{embyid}]")
+
+
 @bot.on_callback_query(filters.regex(r'^uinfo_disable-') & admins_on_filter)
 async def uinfo_disable_cb(_, call):
-    embyid = call.data.split('-', 1)[1]
-    if await _reject_protected(call, embyid):
-        return
-    e = sql_get_emby(embyid)
-    stats = None
-    if not e:
-        e = sql_get_emby2(embyid)
-        if not e:
-            return await callAnswer(call, "❌ 未找到该用户", show_alert=True)
-        stats = 1
-    if e.lv == 'c':
-        return await callAnswer(call, "⚠️ 账户已是禁用状态", show_alert=True)
-    if await emby.emby_change_policy(emby_id=embyid, disable=True):
-        if stats:
-            sql_update_emby2(Emby2.embyid == embyid, lv='c')
-        else:
-            sql_update_emby(Emby.embyid == embyid, lv='c')
-        await call.message.edit_reply_markup(reply_markup=uinfo_ikb(embyid, 'c'))
-        await callAnswer(call, f"✅ 账户 {e.name} 已禁用", show_alert=True)
-        LOGGER.info(f"【uinfo】管理员通过 uinfo 禁用了账户 {e.name}[{embyid}]")
-    else:
-        await callAnswer(call, "❌ 禁用账户失败，请检查 Emby 状态", show_alert=True)
+    await _change_enabled(call, True)
 
 
 @bot.on_callback_query(filters.regex(r'^uinfo_enable-') & admins_on_filter)
 async def uinfo_enable_cb(_, call):
-    embyid = call.data.split('-', 1)[1]
-    if await _reject_protected(call, embyid):
-        return
-    e = sql_get_emby(embyid)
-    stats = None
-    if not e:
-        e = sql_get_emby2(embyid)
-        if not e:
-            return await callAnswer(call, "❌ 未找到该用户", show_alert=True)
-        stats = 1
-    if e.lv != 'c':
-        return await callAnswer(call, "⚠️ 账户当前未被禁用", show_alert=True)
-    if await emby.emby_change_policy(emby_id=embyid, disable=False):
-        if stats:
-            sql_update_emby2(Emby2.embyid == embyid, lv='b')
-        else:
-            sql_update_emby(Emby.embyid == embyid, lv='b')
-        await call.message.edit_reply_markup(reply_markup=uinfo_ikb(embyid, 'b'))
-        await callAnswer(call, f"✅ 账户 {e.name} 已启用", show_alert=True)
-        LOGGER.info(f"【uinfo】管理员通过 uinfo 启用了账户 {e.name}[{embyid}]")
-    else:
-        await callAnswer(call, "❌ 启用账户失败，请检查 Emby 状态", show_alert=True)
+    await _change_enabled(call, False)
 
 
 @bot.on_callback_query(filters.regex(r'^uinfo_delete-') & admins_on_filter)
 async def uinfo_delete_cb(_, call):
     embyid = call.data.split('-', 1)[1]
-    if await _reject_protected(call, embyid):
+    e = sql_get_account_exact(embyid=embyid)
+    if await _reject_target(call, e):
         return
-    e = sql_get_emby(embyid)
-    if not e:
-        e = sql_get_emby2(embyid)
-        if not e:
-            return await callAnswer(call, "❌ 未找到该用户", show_alert=True)
     await call.message.edit_reply_markup(reply_markup=uinfo_delete_confirm_ikb(embyid))
     await callAnswer(call, f"⚠️ 请确认是否删除账户 {e.name}，此操作不可恢复！", show_alert=True)
 
@@ -236,21 +233,14 @@ async def uinfo_delete_cb(_, call):
 @bot.on_callback_query(filters.regex(r'^uinfo_delete_confirm-') & admins_on_filter)
 async def uinfo_delete_confirm_cb(_, call):
     embyid = call.data.split('-', 1)[1]
-    if await _reject_protected(call, embyid):
-        return
-    e = sql_get_emby(embyid)
-    stats = None
-    if not e:
-        e = sql_get_emby2(embyid)
-        if not e:
-            return await callAnswer(call, "❌ 未找到该用户", show_alert=True)
-        stats = 1
-    name = e.name
-    if await emby.emby_del(emby_id=embyid):
-        if stats:
-            sql_delete_emby2(embyid)
-        else:
-            sql_update_emby(Emby.embyid == embyid, lv='d', name=None, embyid=None, cr=None, ex=None)
+    async with _locked_account(embyid=embyid) as e:
+        if await _reject_target(call, e):
+            return
+        name = e.name
+        deleted = await emby.emby_del(emby_id=embyid)
+        if deleted and not _clear_deleted_account(e):
+            return await callAnswer(call, _DB_WARNING, show_alert=True)
+    if deleted:
         try:
             await call.message.edit_caption(
                 caption=f"🗑️ 账户 **{name}** 已被管理员删除。",
@@ -269,9 +259,7 @@ async def uinfo_delete_confirm_cb(_, call):
 @bot.on_callback_query(filters.regex(r'^uinfo_delete_cancel-') & admins_on_filter)
 async def uinfo_delete_cancel_cb(_, call):
     embyid = call.data.split('-', 1)[1]
-    e = sql_get_emby(embyid)
-    if not e:
-        e = sql_get_emby2(embyid)
+    e = sql_get_account_exact(embyid=embyid)
     lv = e.lv if e else None
     await call.message.edit_reply_markup(reply_markup=uinfo_ikb(embyid, lv))
     await callAnswer(call, "✅ 已取消删除")
@@ -281,7 +269,8 @@ async def uinfo_delete_cancel_cb(_, call):
 @bot.on_message(filters.command('userip', prefixes) & admins_on_filter)
 async def user_cha_ip(_, msg, name = None):
     is_reply = False
-    if isinstance(msg, CallbackQuery):
+    from_panel = isinstance(msg, CallbackQuery)
+    if from_panel:
         user_id = msg.data.split('-', 1)[1]
         msg = msg.message
     else:
@@ -299,7 +288,9 @@ async def user_cha_ip(_, msg, name = None):
     if not user_id:
         return await sendMessage(msg, "⭕ 用法：/userip + emby用户名或tgid 或回复用户消息")
 
-    if is_reply:
+    if from_panel:
+        e = sql_get_account_exact(embyid=user_id)
+    elif is_reply:
         e = sql_get_emby_by_tg(user_id)
     else:
         e = sql_get_emby(user_id) or sql_get_emby2(user_id)

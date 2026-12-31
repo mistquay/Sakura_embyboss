@@ -133,3 +133,74 @@ def test_unbound_creation_confirms_database_write_before_reporting_success(panel
         panel.media.emby_del.assert_awaited_once_with(emby_id="new")
     else:
         panel.media.emby_del.assert_not_awaited()
+
+
+def test_urm_numeric_name_does_not_delete_same_number_telegram_user(panel):
+    assert sql_update_emby(Emby.tg == USER, name=str(OTHER))
+    msg = NS(reply=AsyncMock(), command=["urm", str(OTHER)], from_user=panel.owner)
+    run(panel.env.cr.urm_user(None, msg))
+    assert panel.media.deleted == [UUID]
+    assert get_user(OTHER).embyid == OTHER_UUID
+    assert get_user(USER).embyid is None
+
+
+def _info_button(panel, action):
+    panel.env.cr.callAnswer = AsyncMock()
+    return NS(data=f"uinfo_{action}-{UUID}", from_user=panel.owner,
+              message=NS(edit_reply_markup=AsyncMock(), edit_caption=AsyncMock()))
+
+
+@pytest.mark.parametrize("action", ["disable", "enable", "delete_confirm"])
+def test_uinfo_database_failure_is_reported(panel, action):
+    call = _info_button(panel, action)
+    if action == "enable":
+        assert sql_update_emby(Emby.tg == USER, lv="c")
+    panel.env.cr.sql_update_emby = Mock(return_value=False)
+    run(getattr(panel.env.cr, f"uinfo_{action}_cb")(None, call))
+    assert "数据库" in panel.env.cr.callAnswer.await_args.args[1]
+    call.message.edit_caption.assert_not_awaited()
+
+
+def test_uinfo_ignores_same_name_after_binding_is_removed(panel):
+    assert sql_update_emby(Emby.tg == OTHER, name=UUID)
+    assert sql_update_emby(Emby.tg == USER, embyid=None)
+    call = _info_button(panel, "delete_confirm")
+    run(panel.env.cr.uinfo_delete_confirm_cb(None, call))
+    assert panel.media.deleted == []
+
+
+def test_uinfo_concurrent_deletions_run_once(panel):
+    call = _info_button(panel, "delete_confirm")
+
+    async def slow_delete(emby_id):
+        await asyncio.sleep(0)
+        return True
+
+    panel.media.emby_del = AsyncMock(side_effect=slow_delete)
+
+    async def both():
+        await asyncio.gather(*(panel.env.cr.uinfo_delete_confirm_cb(None, call) for _ in range(2)))
+
+    run(both())
+    panel.media.emby_del.assert_awaited_once_with(emby_id=UUID)
+
+
+def test_uinfo_unbound_account_with_same_id_as_bound_name(panel):
+    from datetime import datetime
+    unbound_id = "unbound"
+    assert sql_update_emby(Emby.tg == USER, name=unbound_id)
+    assert sql_emby2.sql_add_emby2(unbound_id, "elsewhere", datetime.now(), datetime.now())
+    call = _info_button(panel, "disable")
+    call.data = f"uinfo_disable-{unbound_id}"
+    run(panel.env.cr.uinfo_disable_cb(None, call))
+    assert sql_emby2.sql_get_emby2(unbound_id).lv == "c"
+    assert get_user(USER).lv == "b"
+
+
+def test_urm_duplicate_media_names_do_not_choose_arbitrarily(panel):
+    from datetime import datetime
+    name = get_user(USER).name
+    assert sql_emby2.sql_add_emby2("unbound", name, datetime.now(), datetime.now())
+    msg = NS(reply=AsyncMock(), command=["urm", name], from_user=panel.owner)
+    run(panel.env.cr.urm_user(None, msg))
+    assert panel.media.deleted == []

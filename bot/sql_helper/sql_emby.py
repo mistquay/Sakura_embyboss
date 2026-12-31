@@ -226,6 +226,25 @@ def sql_get_emby(tg, *, raise_on_error=False):
             return None
 
 
+def sql_get_account_exact(*, embyid=None, name=None):
+    """按一个明确字段跨绑定表查询。重复记录或查询失败时不猜测目标。"""
+    from .sql_emby2 import Emby2
+    if bool(embyid) == bool(name):
+        return None
+    where = {'embyid': embyid} if embyid else {'name': name}
+    try:
+        with Session() as session:
+            bound = session.query(Emby).filter_by(**where).one_or_none()
+            unbound = session.query(Emby2).filter_by(**where).one_or_none()
+            if bound and unbound:
+                LOGGER.warning("查询媒体账号时发现重复绑定，跳过操作")
+                return None
+            return bound or unbound
+    except Exception as exc:
+        LOGGER.error(f"查询媒体账号失败：{type(exc).__name__}")
+        return None
+
+
 def sql_get_emby_by_embyid(embyid):
     """只按 embyid 精确查一条 emby 记录。"""
     if not embyid:
