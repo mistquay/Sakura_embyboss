@@ -171,11 +171,15 @@ async def restart_bot(_, msg):
 
 @bot.on_callback_query(filters.regex('uranks') & user_in_group_on_filter)
 async def page_uplayrank(_, call):
-    j, days = map(int, call.data.split(":")[1].split('_'))
-    await callAnswer(call, f'将为您翻到第 {j} 页')
+    try:
+        j, days = map(int, call.data.split(":")[1].split('_'))
+    except (IndexError, ValueError):
+        return await callAnswer(call, "⚠️ 分页已失效，请重新查询", True)
     a, b, c = await Uplaysinfo.users_playback_list(days)
     if not a:
         return await callAnswer(call, f'🍥 获取过去{days}天UserPlays失败了嘤嘤嘤 ~ 手动重试', True)
+    j = min(max(j, 1), len(a))
+    await callAnswer(call, f'将为您翻到第 {j} 页')
     button = await plays_list_button(b, j, days)
     text = a[j - 1]
     await editMessage(call, text, buttons=button)

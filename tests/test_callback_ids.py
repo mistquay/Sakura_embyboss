@@ -475,3 +475,38 @@ def test_uinfo_cannot_touch_other_admins(env, monkeypatch):
     assert changed == [(admin_uuid, True)] and get_user(ADMIN).lv == "c"
     click(env, ADMIN, f"uinfo_enable-{admin_uuid}")
     assert changed[-1] == (admin_uuid, False)
+
+
+@pytest.mark.parametrize("data", ["store-query:9", "pagination_keyboard:9_30"])
+def test_code_paging_after_list_shrinks(env, monkeypatch, data):
+    monkeypatch.setattr(env.mp, "sql_count_c_code", lambda tg_id: (["only-page"], 1))
+    monkeypatch.setattr(env.ap, "sql_count_p_code", lambda uid, mode: (["only-page"], 1))
+    click(env, ADMIN, data)
+    assert "only-page" in env.ui.last("edit")[1]
+
+
+def test_admin_code_jump_stays_on_same_list(env, monkeypatch):
+    kb = run(env.fb.cr_paginate(8, 1, 30))
+    data = next(b.callback_data for row in kb.inline_keyboard for b in row if "+5" in b.text)
+    monkeypatch.setattr(env.ap, "sql_count_p_code", lambda uid, mode: ([str(i) for i in range(8)], 8))
+    assert click(env, ADMIN, data) == "paginate_keyboard"
+    assert env.ui.last("edit")[1].endswith("5")
+
+
+def test_favorites_unavailable(env):
+    from unittest.mock import AsyncMock
+    add_user(USER, UUID, "b")
+    env.emby.get_favorite_items = AsyncMock(return_value=False)
+    assert click(env, USER, "my_favorites") == "my_favorite"
+    assert len(env.ui.events) == 1 and env.ui.last("answer")
+
+
+def test_stale_favorites_page_returns_last_available_page(env):
+    from unittest.mock import AsyncMock
+    add_user(USER, UUID, "b")
+    env.emby.get_favorite_items = AsyncMock(side_effect=[
+        {"TotalRecordCount": 1, "Items": []},
+        {"TotalRecordCount": 1, "Items": [{"Id": "i", "Name": "entry"}]}])
+    click(env, USER, "page_my_favorites:20")
+    assert "entry" in env.ui.last("edit")[1]
+    assert env.emby.get_favorite_items.await_args.kwargs["start_index"] == 0

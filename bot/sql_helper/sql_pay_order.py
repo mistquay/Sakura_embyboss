@@ -433,8 +433,9 @@ def list_orders(status: Optional[str] = None, day: Optional[datetime] = None, pa
             start = datetime(day.year, day.month, day.day)
             query = query.filter(PayOrder.created_at >= start, PayOrder.created_at < start + timedelta(days=1))
         total = query.count()
+        page = min(max(1, page), max(1, (total + size - 1) // size))
         rows = (query.order_by(PayOrder.created_at.desc())
-                .offset(max(page - 1, 0) * size).limit(size).all())
+                .offset((page - 1) * size).limit(size).all())
         return rows, total
 
 

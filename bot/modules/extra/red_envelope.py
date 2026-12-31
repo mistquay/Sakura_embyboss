@@ -469,16 +469,21 @@ async def users_iv_rank():
 # 检索翻页
 @bot.on_callback_query(filters.regex("users_iv") & user_in_group_on_filter)
 async def users_iv_pikb(_, call):
-    # print(call.data)
-    j, tg = map(int, call.data.split(":")[1].split("_"))
+    try:
+        j, tg = map(int, call.data.split(":")[1].split("_"))
+    except (ValueError, IndexError):
+        return await callAnswer(call, "⚠️ 分页已失效，请重新查询", True)
     if call.from_user.id != tg:
         if not judge_admins(call.from_user.id):
             return await callAnswer(
                 call, "❌ 这不是你召唤出的榜单，请使用自己的 /srank", True
             )
 
-    await callAnswer(call, f"将为您翻到第 {j} 页")
     a, b = await users_iv_rank()
+    if not a:
+        return await callAnswer(call, "暂无榜单", True)
+    j = min(max(j, 1), len(a))
+    await callAnswer(call, f"将为您翻到第 {j} 页")
     button = await users_iv_button(b, j, tg)
     text = a[j - 1]
     await editMessage(call, f"**▎🏆 {sakura_b}风云录**\n\n{text}", buttons=button)

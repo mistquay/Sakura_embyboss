@@ -444,6 +444,7 @@ def _orders_view(title: str, orders, nav_row=None, footer: str = ""):
 def list_view(status: str, page: int, day=None):
     rows, total = sql_pay_order.list_orders(None if status == 'all' else status, day, page, PAGE_SIZE)
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(max(page, 1), pages)
     nav = []
     if day is None:
         if page > 1:
@@ -563,6 +564,7 @@ async def payo_view(_, call):
 def usdt_list_view(page: int):
     rows, total = sql_pay_order.list_orders(None, None, page, PAGE_SIZE, channel=CHANNEL_USDT)
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(max(page, 1), pages)
     nav = []
     if page > 1:
         nav.append(('⬅️ 上一页', f'payo:lu:{page - 1}'))

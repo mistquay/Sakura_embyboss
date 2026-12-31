@@ -797,23 +797,33 @@ async def do_store_query(_, call):
         number = int(call.data.split(':')[1])
     except (IndexError, KeyError, ValueError):
         number = 1
+    number = min(max(number, 1), len(a))
     await callAnswer(call, '📜 正在翻页')
     await editMessage(call, text=a[number - 1], buttons=await store_query_page(b, number))
 @bot.on_callback_query(filters.regex('^my_favorites|^page_my_favorites:'))
 async def my_favorite(_, call):
-    # 获取页码
-    if call.data == 'my_favorites':
-        page = 1
-        await callAnswer(call, '🔍 我的收藏')
-    else:
-        page = int(call.data.split(':')[1])
-        await callAnswer(call, f'🔍 打开第{page}页')
+    try:
+        page = 1 if call.data == 'my_favorites' else max(1, int(call.data.split(':')[1]))
+    except (ValueError, IndexError):
+        return await callAnswer(call, '⚠️ 分页已失效，请重新打开收藏', True)
     get_emby = sql_get_emby_by_tg(call.from_user.id)
-    if get_emby is None:
+    if not get_emby or not get_emby.embyid:
         return await callAnswer(call, '您还没有Emby账户', True)
     limit = 10
-    start_index = (page - 1) * limit
-    favorites = await emby.get_favorite_items(emby_id=get_emby.embyid, start_index=start_index, limit=limit)
+    for _attempt in range(2):
+        favorites = await emby.get_favorite_items(emby_id=get_emby.embyid, start_index=(page - 1) * limit, limit=limit)
+        if not isinstance(favorites, dict) or not isinstance(favorites.get("Items"), list):
+            return await callAnswer(call, '⚠️ 暂时无法读取收藏，请稍后重试', True)
+        total = favorites.get("TotalRecordCount")
+        if not isinstance(total, int):
+            total = len(favorites["Items"])
+        total_pages = max(1, math.ceil(total / limit))
+        if page <= total_pages:
+            break
+        page = total_pages
+    else:
+        return await callAnswer(call, '⚠️ 收藏列表已变化，请重新打开', True)
+    await callAnswer(call, '🔍 我的收藏' if page == 1 else f'🔍 打开第{page}页')
     text = "**我的收藏**\n\n"
     for item in favorites.get("Items", []):
         item_id = item.get("Id")
@@ -834,8 +844,6 @@ async def my_favorite(_, call):
             item_type = '图片'
         text += f"{item_type}：{item_name}\n"
 
-    total_favorites = favorites.get("TotalRecordCount", 0)
-    total_pages = math.ceil(total_favorites / limit)
     keyboard = await favorites_page_ikb(total_pages, page)
     await editMessage(call, text, buttons=keyboard)
 @bot.on_callback_query(filters.regex('my_devices'))

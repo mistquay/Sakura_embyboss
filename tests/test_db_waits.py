@@ -74,3 +74,13 @@ def test_rank_releases_connection_before_group_listing(db, rankings, monitor, ki
 def test_empty_rank_returns_consistent_result(rankings):
     pages, count, rewards = run(rankings.plays.Uplaysinfo.users_playback_list(3))
     assert not pages and not rewards
+
+
+def test_stale_points_page_after_list_shrinks(rankings):
+    mod = rankings.points
+    mod.users_iv_rank = AsyncMock(return_value=(["only-page"], 1))
+    mod.editMessage = AsyncMock()
+    mod.callAnswer = AsyncMock()
+    call = NS(data="users_iv:4_10", from_user=NS(id=10))
+    run(mod.users_iv_pikb(None, call))
+    assert "only-page" in mod.editMessage.await_args.args[1]

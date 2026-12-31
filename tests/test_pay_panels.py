@@ -410,3 +410,13 @@ def test_second_owner_in_list_has_owner_rights(ui, db, monkeypatch):
     click(second, f"payo:v:{o.out_trade_no}")
     assert f"payo:mp:{o.out_trade_no}" in ui.callbacks()
     assert click(ADMIN, "payp:list") == "pay_owner_only"
+
+
+@pytest.mark.parametrize("page", [0, 21, 10**25])
+def test_orders_page_clamps_to_available_results(ui, db, page):
+    add_user(USER)
+    order = run(service.start_order(USER, add_product().id, "alipay", gateway=ui.gateway)).order
+    text, _ = pa.list_view("all", page)
+    assert "第 1/1 页" in text and order.out_trade_no[-8:] in text
+    text, _ = pa.usdt_list_view(page)
+    assert "第 1/1 页" in text

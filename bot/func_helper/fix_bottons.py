@@ -184,7 +184,7 @@ def date_ikb(i) -> InlineKeyboardMarkup:
                 [('🔙 - 返回', 'ch_link')]])
 
 # 翻页按钮
-async def cr_paginate(total_page: int, current_page: int, n) -> InlineKeyboardMarkup:
+async def cr_paginate(total_page: int, current_page: int, n, target=None) -> InlineKeyboardMarkup:
     """
     :param total_page: 总数
     :param current_page: 目前
@@ -192,9 +192,10 @@ async def cr_paginate(total_page: int, current_page: int, n) -> InlineKeyboardMa
     :return:
     """
     keyboard = InlineKeyboard()
-    keyboard.paginate(total_page, current_page, 'pagination_keyboard:{number}' + f'_{n}')
-    next = InlineButton('⏭️ 后退+5', f'users_iv:{current_page + 5}-{n}')
-    previous = InlineButton('⏮️ 前进-5', f'users_iv:{current_page - 5}-{n}')
+    pattern = 'pagination_keyboard:{number}' + f'_{n}' + (f'_{target}' if target is not None else '')
+    keyboard.paginate(total_page, current_page, pattern)
+    next = InlineButton('⏭️ 后退+5', pattern.format(number=current_page + 5))
+    previous = InlineButton('⏮️ 前进-5', pattern.format(number=current_page - 5))
     followUp = [InlineButton('❌ 关闭', f'closeit')]
     if total_page > 5:
         if current_page - 5 >= 1:

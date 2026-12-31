@@ -490,17 +490,27 @@ async def buy_mon(_, call):
     else:
         x = a[0]
     first = await bot.get_chat(u)
-    keyboard = await cr_paginate(i, 1, n)
+    keyboard = await cr_paginate(i, 1, n, int(u))
     await sendMessage(call, f'🔎当前 {first.first_name} - **{n}**天，检索出以下 **{i}**页：\n\n{x}', keyboard)
 
 
 # 检索翻页
 @bot.on_callback_query(filters.regex('pagination_keyboard'))
 async def paginate_keyboard(_, call):
-    j, mode = map(int, call.data.split(":")[1].split('_'))
+    try:
+        parts = call.data.split(":")[1].split('_')
+        j, mode = map(int, parts[:2])
+        target = int(parts[2]) if len(parts) == 3 else call.from_user.id
+    except (IndexError, ValueError):
+        return await callAnswer(call, '⚠️ 分页已失效，请重新查询', True)
+    if not _can_view_codes(call.from_user.id, target):
+        return await callAnswer(call, '🚫 你怎么偷窥别人呀! 你又不是owner', True)
+    a, b = sql_count_p_code(target, mode)
+    if not a:
+        return await callAnswer(call, '❌ 空', True)
+    j = min(max(j, 1), len(a))
     await callAnswer(call, f'好的，将为您翻到第 {j} 页')
-    a, b = sql_count_p_code(call.from_user.id, mode)
-    keyboard = await cr_paginate(b, j, mode)
+    keyboard = await cr_paginate(b, j, mode, target)
     text = a[j-1]
     await editMessage(call, f'🔎当前模式- **{mode}**天，检索出以下 **{b}**页链接：\n\n{text}', keyboard)
 
