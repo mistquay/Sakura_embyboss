@@ -862,6 +862,18 @@ class CodeTests(unittest.TestCase):
 # ---------------- 管理面板入口 ----------------
 
 class AdminPanelEntryTests(unittest.TestCase):
+    def test_setting_update_does_not_log_entered_value(self):
+        from unittest.mock import AsyncMock, patch
+        for field in ("api", "url", "line"):
+            with self.subTest(field=field):
+                setup_server()
+                sample = "https://example.invalid/private-marker"
+                with patch.object(xa, "ask_return", AsyncMock(return_value=types.SimpleNamespace(text=sample))), \
+                        patch.object(xa, "LOGGER") as logger, patch.object(xa, "get_service"):
+                    run(xa.xs_edit_field(None, FakeCall(1, f"xsa:cf:{xa._enc('test')}:{field}")))
+                self.assertTrue(logger.info.called)
+                self.assertFalse(any("private-marker" in str(c) for c in logger.mock_calls))
+
     def test_name_prefix_validator_allows_default_and_enforces_length(self):
         validator = xa._SET_HINTS["name_prefix"][2]
 

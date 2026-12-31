@@ -510,3 +510,21 @@ def test_stale_favorites_page_returns_last_available_page(env):
     click(env, USER, "page_my_favorites:20")
     assert "entry" in env.ui.last("edit")[1]
     assert env.emby.get_favorite_items.await_args.kwargs["start_index"] == 0
+
+
+@pytest.mark.parametrize("method", ["set_emby_line", "set_whitelist_emby_line"])
+def test_line_change_logs_only_audit_event(env, monkeypatch, caplog, method):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(bot, "Now", None, raising=False)
+    _stub_module(monkeypatch, "bot.func_helper.scheduler", scheduler=None)
+    _stub_module(monkeypatch, "bot.scheduler.sync_mp_download", sync_download_tasks=None)
+    spec = importlib.util.spec_from_file_location("config_panel", ROOT / "bot/modules/panel/config_panel.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.config = SimpleNamespace()
+    mod.save_config = lambda: None
+    mod.callAnswer = mod.editMessage = AsyncMock()
+    mod.callListen = AsyncMock(return_value=SimpleNamespace(text="private-marker", delete=AsyncMock()))
+    with caplog.at_level("INFO", logger="bot-test"):
+        run(getattr(mod, method)(None, SimpleNamespace(from_user=SimpleNamespace(id=1))))
+    assert "private-marker" not in caplog.text

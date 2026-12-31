@@ -332,7 +332,7 @@ async def xs_edit_field(_, call):
     save_config()
     if field in ('url', 'api'):
         get_service(sid)  # 签名变化 → registry 重建连接
-    LOGGER.info(f'【xserver管理】{call.from_user.id} 修改 {sid}.{field} -> {newv}')
+    LOGGER.info(f'【xserver管理】{call.from_user.id} 修改 {sid}.{field}')
     await sendMessage(call, f'✅ `{field}` 已更新', timer=30)
     await editMessage(call, _settings_text(xc), buttons=ikb(_settings_ikb(sid, xc)))
 

@@ -477,7 +477,7 @@ async def set_emby_line(_, call):
         save_config()
         await editMessage(call, f"**【网址样式】:** \n\n{config.emby_line}\n\n设置完成！done！",
                           buttons=back_config_p_ikb)
-        LOGGER.info(f"【admin】：{call.from_user.id} - 更新emby线路为{config.emby_line}设置完成")
+        LOGGER.info(f"【admin】{call.from_user.id} 更新 Emby 线路")
 
 @bot.on_callback_query(filters.regex('^set_whitelist_line$') & admins_on_filter)
 async def set_whitelist_emby_line(_, call):
@@ -500,7 +500,7 @@ async def set_whitelist_emby_line(_, call):
         save_config()
         await editMessage(call, f"**【白名单线路】:** \n\n{config.emby_whitelist_line}\n\n设置完成！done！",
                           buttons=back_config_p_ikb)
-        LOGGER.info(f"【admin】：{call.from_user.id} - 更新白名单线路为{config.emby_whitelist_line}设置完成")
+        LOGGER.info(f"【admin】{call.from_user.id} 更新白名单线路")
 
 # 设置需要显示/隐藏的库
 @bot.on_callback_query(filters.regex('set_block') & admins_on_filter)
@@ -529,7 +529,7 @@ async def set_block(_, call):
         await txt.delete()
         await editMessage(call, f"🎬 指定显示/隐藏内容如下: \n\n{'.'.join(config.emby_block or [])}\n设置完成！done！",
                           buttons=back_config_p_ikb)
-        LOGGER.info(f"【admin】：{call.from_user.id} - 更新指定显示/隐藏内容库为 {config.emby_block} 设置完成")
+        LOGGER.info(f"【admin】{call.from_user.id} 更新显示/隐藏内容库")
 
 
 # @bot.on_callback_query(filters.regex("set_buy") & admins_on_filter)
