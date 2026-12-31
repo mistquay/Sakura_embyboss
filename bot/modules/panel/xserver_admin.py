@@ -264,8 +264,7 @@ async def xs_toggle_enable(_, call):
     xc.enable = not xc.enable
     save_config()
     LOGGER.info(f'【xserver管理】{call.from_user.id} {"启用" if xc.enable else "禁用"} 服务器 {sid}')
-    if xc.enable:
-        get_service(sid)  # 重建连接 + quota 种子
+    get_service(sid)  # 启用时重建连接和名额种子，停用时释放旧连接池
     await editMessage(call, f'{"🟢 已启用" if xc.enable else "🔴 已禁用"} `{sid}`',
                       buttons=ikb([[('⚙️ 继续配置', f'xsa:cfg:{_enc(sid)}')],
                                    [('🔙 主页', 'xsa:m')]]))

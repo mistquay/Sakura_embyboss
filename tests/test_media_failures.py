@@ -84,3 +84,61 @@ def test_policy_keeps_existing_folders(media):
     sent = svc._request.await_args.kwargs["json"]
     assert sent["IsDisabled"] is True
     assert all(sent[k] == v for k, v in policy.items())
+
+
+@pytest.mark.parametrize("change", ["disable", "remove", "replace"])
+def test_registry_retires_client_after_last_request(media, change):
+    import asyncio
+
+    ext = load("xserver")
+    xc = NS(url="http://unused.invalid", api="", id="s", enable=True, all_user=2, all_user_open=1)
+    ext.config = NS(xservers=[xc])
+
+    async def check():
+        service = ext.get_service("s")
+        async with service.session() as first:
+            async with service.session() as second:
+                assert first is second
+                if change == "remove":
+                    ext.config.xservers = []
+                    assert not ext.enabled_servers()
+                elif change == "disable":
+                    xc.enable = False
+                    assert ext.get_service("s") is None
+                else:
+                    xc.url = "http://new.invalid"
+                    assert ext.get_service("s") is not service
+                await asyncio.sleep(0)
+                assert not first.closed
+            assert not first.closed
+        try:
+            await asyncio.sleep(0)
+            assert first.closed
+            assert service not in ext._registry.values()
+        finally:
+            await service.close()
+
+    run(check())
+
+
+def test_registry_releases_idle_pool_on_disable(media):
+    import asyncio
+
+    ext = load("xserver")
+    xc = NS(url="http://unused.invalid", api="", id="s", enable=True, all_user=2, all_user_open=1)
+    ext.config = NS(xservers=[xc])
+
+    async def check():
+        service = ext.get_service("s")
+        async with service.session() as session:
+            pass
+        xc.enable = False
+        ext.get_service("s")
+        try:
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert session.closed
+        finally:
+            await service.close()
+
+    run(check())
