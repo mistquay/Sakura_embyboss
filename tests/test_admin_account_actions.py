@@ -204,3 +204,47 @@ def test_urm_duplicate_media_names_do_not_choose_arbitrarily(panel):
     msg = NS(reply=AsyncMock(), command=["urm", name], from_user=panel.owner)
     run(panel.env.cr.urm_user(None, msg))
     assert panel.media.deleted == []
+
+
+@pytest.mark.parametrize("by_name", [True, False])
+@pytest.mark.parametrize("action", ["pro_user", "rev_user"])
+def test_whitelist_action_waits_for_expiry_and_checks_binding(panel, monkeypatch, by_name, action):
+    import sys
+    from bot.func_helper.concurrency import get_user_lock
+    monkeypatch.setitem(sys.modules, "bot.scheduler.bot_commands", NS(BotCommands=None))
+    mod = panel.load("commands/pro_rev")
+    mod.deleteMessage = AsyncMock()
+    mod.Yulv = NS(load_yulv=lambda: NS(wh_msg=["test"]))
+    if action == "rev_user":
+        assert sql_update_emby(Emby.tg == USER, lv="a")
+    msg = NS(text="/cmd " + get_user(USER).name, from_user=panel.owner, sender_chat=None,
+             reply_to_message=None if by_name else NS(from_user=NS(id=USER)))
+
+    async def during_delete():
+        async with get_user_lock(USER):
+            task = asyncio.create_task(getattr(mod, action)(None, msg))
+            await asyncio.sleep(0)
+            assert sql_update_emby(Emby.tg == USER, lv="d", name=None, embyid=None)
+        await task
+
+    run(during_delete())
+    assert get_user(USER).lv == "d"
+    assert "白名单." not in mod.sendMessage.await_args.args[1]
+
+
+@pytest.mark.parametrize("unbound", [True, False])
+def test_whitelist_by_name_preserves_normal_grant_and_revoke(panel, monkeypatch, unbound):
+    import sys
+    from datetime import datetime
+    monkeypatch.setitem(sys.modules, "bot.scheduler.bot_commands", NS(BotCommands=None))
+    mod = panel.load("commands/pro_rev")
+    mod.Yulv = NS(load_yulv=lambda: NS(wh_msg=["test"]))
+    name = get_user(USER).name
+    if unbound:
+        name = "unbound"
+        assert sql_emby2.sql_add_emby2("extra", name, datetime.now(), datetime.now())
+    msg = NS(text="/cmd " + name, from_user=panel.owner, sender_chat=None, reply_to_message=None)
+    for handler, lv in ((mod.pro_user, "a"), (mod.rev_user, "b")):
+        run(handler(None, msg))
+        current = sql_emby2.sql_get_emby2(name) if unbound else get_user(USER)
+        assert current.lv == lv
