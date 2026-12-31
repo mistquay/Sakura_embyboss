@@ -2,8 +2,8 @@
 付款后的开通。核心原则：效果等同于自动兑换一张续期码或注册码，不给付费用户加任何特殊标记、豁免或规则。
 
 续期（action=renew）：规则与续期码完全一致，调用同一个 renew_rule.apply_renew。一个事务里锁订单行（仍是 paid
-才继续）→ 锁 emby 行 → 续期 → 订单 paid -> fulfilled → 提交；回调、对账、重试并发或重复执行只会加一次天数。
-提交后与续期码一样：续期前已过期的在 Emby 侧恢复策略（失败只记日志），再私聊新的到期时间。
+才继续）→ 锁 emby 行 → 续期。无需恢复策略时同时完成订单；已过期时先持久化「已加时，待恢复」，
+释放数据库锁后再调 Emby，成功后完成订单。中断后对账只重试恢复策略，不再加时。
 
 注册（action=register）：不自动建号，私聊提示用户点「👑 创建账户」走现有的创建账户对话（输入用户名、安全码，
 密码自动生成）和注册队列；付款后开号跳过注册名额检查。等待开号的状态就是订单 status=paid，存在数据库里，
@@ -21,6 +21,7 @@ Bot 重启后用户照样能继续。注册队列建号成功后调用 complete_
 群提示（bot/payments/group_notice.py）：只在本次真正把订单 paid -> fulfilled 时发一次，失败只记日志。
 """
 import asyncio
+import hashlib
 from datetime import datetime
 from typing import Optional, Tuple
 
@@ -80,8 +81,13 @@ def _fresh(out_trade_no: str) -> Optional[PayOrder]:
 
 # ---------- 续期 ----------
 
+def _restore_marker(embyid: str) -> str:
+    # 固定长度，给 255 字符的开通记录留出原始续期明细。
+    return "restore " + hashlib.sha256(embyid.encode()).hexdigest() + " "
+
+
 def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[str]]:
-    """返回 (结果, 续期结果, embyid)。结果：done / already / skipped / no_account / error。"""
+    """paid 且已有开通记录时，只能补做恢复策略，绝不重复加时。"""
     with Session() as session:
         try:
             order = sql_pay_order.get_order_for_update(session, out_trade_no)
@@ -93,8 +99,21 @@ def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[
                 session.rollback()
                 return "no_account", None, None
             now = datetime.now()
+            if order.fulfill_note:
+                if (not order.fulfill_note.startswith(_restore_marker(user.embyid))
+                        or user.lv not in ("a", "b") or not user.ex or user.ex <= now):
+                    order.manual_reason = sql_pay_order.MANUAL_RESTORE
+                    session.commit()
+                    return "manual", None, None
+                return "restore", RenewOutcome(None, user.ex, True, user.lv, user.lv), user.embyid
             outcome = apply_renew(user, order.days, now, permanent=order.days is None)
             note = f"renew ex {outcome.ex_old} -> {outcome.ex_new} lv {outcome.lv_before} -> {outcome.lv_after}"
+            if outcome.restore_policy:
+                # 通用商品已有账号时实际开通的是续期，重启后不能再走注册入口。
+                order.action = ACTION_RENEW
+                order.fulfill_note = _restore_marker(user.embyid) + note
+                session.commit()
+                return "restore", outcome, user.embyid
             if not sql_pay_order.mark_fulfilled_in_session(session, out_trade_no, note, now):
                 session.rollback()
                 return "skipped", None, None
@@ -104,6 +123,19 @@ def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[
             session.rollback()
             LOGGER.error(f"续期开通异常 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
             return "error", None, None
+
+
+def _finish_restore(out_trade_no: str, embyid: str) -> str:
+    with Session.begin() as session:
+        order = sql_pay_order.get_order_for_update(session, out_trade_no)
+        if order and order.status == STATUS_FULFILLED:
+            return "already"
+        marker = _restore_marker(embyid)
+        if (not order or order.status != STATUS_PAID or order.manual_reason
+                or not (order.fulfill_note or "").startswith(marker)):
+            return "skipped"
+        note = order.fulfill_note[len(marker):]
+        return "done" if sql_pay_order.mark_fulfilled_in_session(session, out_trade_no, note) else "skipped"
 
 
 def renew_done_text(order: PayOrder, outcome: RenewOutcome) -> str:
@@ -119,12 +151,12 @@ async def fulfill_renew(order: PayOrder) -> str:
     no = order.out_trade_no
     async with get_user_lock(order.tg):
         result, outcome, embyid = await asyncio.to_thread(_renew_tx, no)
-        if result == "done" and outcome.restore_policy:
-            try:
-                if not await _emby_enabler(embyid):
-                    LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}")
-            except Exception as e:
-                LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}: {type(e).__name__}")
+        if result == "restore":
+            if not await _emby_enabler(embyid):
+                raise RuntimeError("已续期，等待恢复账户策略")
+            result = await asyncio.to_thread(_finish_restore, no, embyid)
+    if result == "manual":
+        return service.FULFILL_MANUAL
     if result == "already":
         return service.FULFILL_ALREADY
     if result == "skipped":

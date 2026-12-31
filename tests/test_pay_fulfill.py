@@ -198,3 +198,40 @@ def test_reconcile_idle_when_switch_off(db, gateway, monkeypatch):
     monkeypatch.setattr(bot, "pay", make_pay(status=False))
     stats = run(reconcile.reconcile_once(gateway=gateway))
     assert stats.skipped == "disabled" and gateway.query_calls == []
+
+
+@pytest.mark.parametrize("failure", [False, TimeoutError()])
+def test_paid_renew_retries_only_policy_after_restart(db, pay, gateway, fulfiller, messages,
+                                                     group_messages, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+    with monkeypatch.context() as patch:
+        patch.setattr(fulfill, "_emby_enabler", AsyncMock(side_effect=[failure]))
+        order = paid_order(db, gateway, 305, "renew", embyid="m305", lv="b",
+                           ex=datetime.now() - timedelta(days=1))
+    assert order.status == "paid"
+    before = get_user(305).ex
+    assert before > datetime.now() + timedelta(days=29)
+    assert not group_messages and not any("续期成功" in text for _, text, _ in messages)
+    # 只依赖已持久化的状态，模拟重启后对账，之后再收到重复回调。
+    stats = run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=3)))
+    assert stats.fulfill_ok == 1 and fulfiller == ["m305"]
+    assert db.order.get_order(order.out_trade_no).status == "fulfilled"
+    assert run(service.handle_paid(order.out_trade_no, "T1", "10.00", "alipay", {}, service.SOURCE_NOTIFY)) \
+        == service.RESULT_DUPLICATE
+    assert get_user(305).ex == before
+    assert len(group_messages) == 1
+    assert sum("续期成功" in text for _, text, _ in messages) == 1
+
+
+@pytest.mark.parametrize("change", [dict(lv="c"), dict(embyid="new-account")])
+def test_policy_retry_does_not_enable_replaced_or_disabled_account(db, pay, gateway, fulfiller, monkeypatch, change):
+    from unittest.mock import AsyncMock
+    with monkeypatch.context() as patch:
+        patch.setattr(fulfill, "_emby_enabler", AsyncMock(return_value=False))
+        order = paid_order(db, gateway, 306, "renew", embyid="m306", lv="b",
+                           ex=datetime.now() - timedelta(days=1))
+    before = get_user(306).ex
+    db.emby.sql_update_emby(db.emby.Emby.tg == 306, **change)
+    run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=3)))
+    assert not fulfiller and get_user(306).ex == before
+    assert db.order.get_order(order.out_trade_no).manual_reason
