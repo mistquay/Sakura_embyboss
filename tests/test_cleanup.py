@@ -1,4 +1,5 @@
 """真实 SQLite 表，模拟数据库查询中断和媒体服响应，不启动调度器。"""
+import asyncio
 import importlib.util
 import sys
 from datetime import datetime, timedelta
@@ -308,6 +309,50 @@ def test_expiry_telegram_retry_failure_does_not_stop_batch(expiry, jobs):
     bot.bot.send_message.side_effect = [expiry.FloodWait(1), RuntimeError("offline"), AsyncMock()]
     run(expiry.check_expired())
     assert get_user(10).us == get_user(11).us == 0
+
+
+@pytest.mark.parametrize("adjust", ["expiry", "manual"])
+def test_batch_extension_cannot_leave_renewed_user_disabled(expiry, jobs, monkeypatch, adjust):
+    bulk = jobs.load("modules/commands/renewall")
+    manual = jobs.load("modules/commands/renew")
+    bulk.deleteMessage = AsyncMock()
+    msg = NS(command=["renewall", "30"], from_user=NS(id=1, first_name="admin"), chat=NS(id=1))
+    old = datetime.now().replace(microsecond=0) - timedelta(days=1)
+    add_user(10, "m10", "b", old)
+    disabled = {}
+
+    async def exercise():
+        started, adjusting = asyncio.Event(), asyncio.Event()
+
+        async def policy(emby_id, disable):
+            started.set()
+            await adjusting.wait()
+            disabled[emby_id] = disable
+            return True
+
+        async def announce(*args, **kwargs):
+            adjusting.set()
+            return AsyncMock()
+
+        async def inline(func, *args):
+            return func(*args)
+
+        async def extend():
+            await started.wait()
+            await bulk.renew_all(None, msg)
+
+        jobs.media.emby_change_policy.side_effect = policy
+        monkeypatch.setattr(bot.bot, "send_photo", announce, raising=False)
+        monkeypatch.setattr(bulk.asyncio, "to_thread", inline)
+        change = expiry.check_expired() if adjust == "expiry" else manual._adjust(get_user(10), False, -1)
+        await asyncio.wait_for(asyncio.gather(change, extend()), timeout=5)
+
+    run(exercise())
+    user = get_user(10)
+    if disabled["m10"]:
+        assert user.lv == "c" and user.ex < datetime.now()
+    else:
+        assert user.lv == "b" and user.ex == old + timedelta(days=30)
 
 
 def test_expiry_local_write_failure_never_releases_slot(expiry, jobs, monkeypatch):

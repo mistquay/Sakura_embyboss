@@ -11,6 +11,7 @@ from sqlalchemy import or_
 from bot import bot, prefixes, bot_photo, LOGGER, sakura_b
 from bot.func_helper.msg_utils import sendMessage, deleteMessage, ask_return
 from bot.func_helper.filters import admins_on_filter
+from bot.func_helper.concurrency import get_user_lock
 from bot.sql_helper.sql_emby import (get_all_emby, Emby, sql_update_embys, sql_clear_emby_iv,
                                      emby_has_account, sql_adjust_batch)
 
@@ -39,7 +40,9 @@ async def renew_all(_, msg):
 
     send = await bot.send_photo(msg.chat.id, photo=bot_photo, caption="⚡【派送任务】\n  **正在开启派送中...请稍后**")
     start = time.perf_counter()
-    ls = await asyncio.to_thread(sql_adjust_batch, 'b', Emby.ex, delta)
+    # 到期和手动调时会在读取期限与提交之间等待媒体服，此时数据库尚未持有行锁。
+    async with get_user_lock("renewall"):
+        ls = await asyncio.to_thread(sql_adjust_batch, 'b', Emby.ex, delta)
     if ls is not None:
         b = len(ls)
         end = time.perf_counter()

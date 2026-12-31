@@ -51,7 +51,7 @@ async def get_user_input(msg):
 async def _adjust(original, unbound, days):
     # 与到期任务和支付共用同一把锁，发出进度消息后基于最新绑定与到期时间调整。
     key = ("emby2", original.embyid) if unbound else original.tg
-    async with get_user_lock(key):
+    async with get_user_lock(key), get_user_lock("renewall"):
         if unbound:
             rows = get_all_emby2(Emby2.embyid == original.embyid)
             e = rows[0] if rows else None

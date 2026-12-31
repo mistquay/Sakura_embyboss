@@ -135,7 +135,7 @@ async def check_expired():
             if not binding or binding.tg != candidate.tg:
                 continue
             # 扫描和逐个执行之间可能已经续期、升白名单或换号，锁内重新核对。
-            async with get_user_lock(candidate.tg):
+            async with get_user_lock(candidate.tg), get_user_lock("renewall"):
                 user = sql_get_emby_by_tg(candidate.tg)
                 if (not user or not user.embyid or user.embyid != candidate.embyid or
                         user.lv != level or not user.ex or user.ex >= now):
