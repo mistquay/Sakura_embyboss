@@ -2,10 +2,11 @@ import asyncio
 from collections import OrderedDict
 
 _MAX_LOCKS = 1024
-_user_locks: OrderedDict[int, asyncio.Lock] = OrderedDict()
+_user_locks: OrderedDict[object, asyncio.Lock] = OrderedDict()
 
 
-def get_user_lock(user_id: int) -> asyncio.Lock:
+def get_user_lock(user_id: object) -> asyncio.Lock:
+    """主服和体验服共用 TG 主键，未绑定账号使用 ('emby2', embyid)。"""
     lock = _user_locks.get(user_id)
     if lock is not None:
         _user_locks.move_to_end(user_id)

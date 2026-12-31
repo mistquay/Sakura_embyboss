@@ -144,15 +144,16 @@ async def check_expired():
     if rseired is None:
         return LOGGER.info(f'【封禁检测】- emby2 无数据，跳过')
     for e in rseired:
-        match = and_(Emby2.embyid == e.embyid, Emby2.ex == e.ex, Emby2.expired == 0, Emby2.lv == 'b')
-        if not e.embyid or not get_all_emby2(match):
-            continue
-        if await emby.emby_change_policy(emby_id=e.embyid, disable=True):
-            if sql_update_emby2(match, expired=1, lv='c'):
-                text = f"【封禁检测】- 到期封印非TG账户 [{e.name}](google.com?q={e.embyid}) Done！"
-                LOGGER.info(text)
+        async with get_user_lock(("emby2", e.embyid)):
+            match = and_(Emby2.embyid == e.embyid, Emby2.ex == e.ex, Emby2.expired == 0, Emby2.lv == 'b')
+            if not e.embyid or not get_all_emby2(match):
+                continue
+            if await emby.emby_change_policy(emby_id=e.embyid, disable=True):
+                if sql_update_emby2(match, expired=1, lv='c'):
+                    text = f"【封禁检测】- 到期封印非TG账户 [{e.name}](google.com?q={e.embyid}) Done！"
+                    LOGGER.info(text)
+                else:
+                    text = f'【封禁检测】- 到期封印非TG账户：`{e.name}` 数据库更改失败'
             else:
-                text = f'【封禁检测】- 到期封印非TG账户：`{e.name}` 数据库更改失败'
-        else:
-            text = f'【封禁检测】- 到期封印非TG账户：`{e.name}` embyapi操作失败，请手动处理'
+                text = f'【封禁检测】- 到期封印非TG账户：`{e.name}` embyapi操作失败，请手动处理'
         await _notify(group[0], text)
