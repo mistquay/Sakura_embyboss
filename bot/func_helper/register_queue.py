@@ -89,7 +89,10 @@ class RegisterQueueManager:
                 await self._process_job(job)
             except Exception as e:
                 LOGGER.error(f"注册队列worker异常[{worker_index}]: {type(e).__name__}")
-                await self._safe_edit(job.status_message, "❌ 注册任务执行异常，请稍后重试。", re_create_ikb)
+                try:
+                    await self._safe_edit(job.status_message, "❌ 注册任务执行异常，请稍后重试。", re_create_ikb)
+                except Exception as notice_error:
+                    LOGGER.warning(f"注册异常通知未送达: {type(notice_error).__name__}")
             finally:
                 async with self._lock:
                     self._active_jobs = max(0, self._active_jobs - 1)
@@ -105,7 +108,8 @@ class RegisterQueueManager:
                 return await self._safe_edit(job.status_message, "⚠️ 数据库没有你，请重新 /start录入")
             if current.embyid:
                 return await self._safe_edit(job.status_message, "💦 你已经有账户啦！请勿重复注册。")
-            if not job.paid_order and not job.stats and int(current.us or 0) <= 0:
+            uses_credit = not job.paid_order and not job.stats
+            if uses_credit and (job.days <= 0 or int(current.us or 0) < job.days):
                 return await self._safe_edit(job.status_message, "🤖 当前没有可用注册资格，请重新领取注册码后再试。")
             if not job.paid_order and _open.tem >= _open.all_user:
                 return await self._safe_edit(
@@ -131,26 +135,21 @@ class RegisterQueueManager:
             ex = data[2]
 
             refreshed = sql_get_emby_by_tg(job.user_id)
-            if not refreshed or refreshed.embyid:
+            if (not refreshed or refreshed.embyid
+                    or (uses_credit and int(refreshed.us or 0) < job.days)):
                 await self._rollback_created_account(job.user_id, eid, "创建后检测到账户状态已变化")
                 return await self._safe_edit(job.status_message, '⚠️ 账户状态已变化，请重新打开面板确认。')
 
             if job.paid_order:
                 updated, ex = self._complete_paid_register(job, eid, pwd, ex)
-            elif job.stats:
-                updated = sql_update_emby(
-                    Emby.tg == job.user_id,
-                    embyid=eid,
-                    name=job.username,
-                    pwd=pwd,
-                    pwd2=job.pwd2,
-                    lv='b',
-                    cr=datetime.now(),
-                    ex=ex,
-                )
             else:
+                match = (Emby.tg == job.user_id) & (Emby.embyid == refreshed.embyid)
+                credit = {}
+                if uses_credit:
+                    match &= Emby.us == refreshed.us
+                    credit["us"] = refreshed.us - job.days
                 updated = sql_update_emby(
-                    Emby.tg == job.user_id,
+                    match,
                     embyid=eid,
                     name=job.username,
                     pwd=pwd,
@@ -158,7 +157,7 @@ class RegisterQueueManager:
                     lv='b',
                     cr=datetime.now(),
                     ex=ex,
-                    us=0,
+                    **credit,
                 )
 
             if not updated:
@@ -225,7 +224,7 @@ class RegisterQueueManager:
             if not deleted:
                 LOGGER.error(f"注册队列回滚失败: tg={user_id}, emby_id={emby_id}")
         except Exception as e:
-            LOGGER.exception(f"注册队列回滚异常: tg={user_id}, emby_id={emby_id}, error={e}")
+            LOGGER.error(f"注册队列回滚异常: tg={user_id}, emby_id={emby_id}, error={type(e).__name__}")
 
 
 _register_queue_manager: Optional[RegisterQueueManager] = None

@@ -74,7 +74,8 @@ class RegisterQueueTests(unittest.IsolatedAsyncioTestCase):
             if user_id is None:
                 user_id = None
                 try:
-                    user_id = int(str(condition.right.value))
+                    tg_match = condition.clauses[0] if hasattr(condition, "clauses") else condition
+                    user_id = int(str(tg_match.right.value))
                 except Exception:
                     pass
             if user_id is None:

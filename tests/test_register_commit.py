@@ -72,3 +72,46 @@ def test_xserver_lost_commit_response(db):
         event.remove(Session, "after_commit", disconnect)
     assert xs.xacc_get("s", 310).embyid == "created"
     assert ok
+
+
+@pytest.mark.parametrize("updated", [10, 55])
+def test_registration_only_spends_the_reserved_days(queue, db, updated):
+    add_user(310, us=30)
+
+    async def create(**kwargs):
+        assert db.emby.sql_update_emby(db.emby.Emby.tg == 310, us=updated)
+        return "created", "", datetime.now() + timedelta(days=30)
+
+    queue.emby.emby_create.side_effect = create
+    job = queue.RegisterJob(310, "new", "", False, 30, object())
+    run(queue.RegisterQueueManager()._process_job(job))
+    user = get_user(310)
+    if updated < 30:
+        assert not user.embyid and user.us == updated
+        queue.emby.emby_del.assert_awaited_once_with(emby_id="created")
+    else:
+        assert user.embyid == "created" and user.us == updated - 30
+        queue.emby.emby_del.assert_not_awaited()
+
+
+def test_lost_error_notice_does_not_leave_next_job_stuck(queue):
+    import asyncio
+
+    async def batch():
+        manager = queue.RegisterQueueManager()
+        manager._configured_worker_count = lambda: 1
+        manager._process_job = AsyncMock(side_effect=[ConnectionError, None])
+        manager._safe_edit = AsyncMock(side_effect=TimeoutError)
+        for tg in (310, 311):
+            ok, _, _ = await manager.enqueue(queue.RegisterJob(tg, "new", "", True, 30, object()))
+            assert ok
+        try:
+            await asyncio.wait_for(manager._queue.join(), 1)
+            assert manager._process_job.await_count == 2
+            assert manager._reserved_slots == 0 and not await manager.is_user_busy(311)
+        finally:
+            for task in manager._workers:
+                task.cancel()
+            await asyncio.gather(*manager._workers, return_exceptions=True)
+
+    run(batch())
