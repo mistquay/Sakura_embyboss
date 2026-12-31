@@ -1,23 +1,16 @@
 import asyncio
-from collections import OrderedDict
-
-_MAX_LOCKS = 1024
-_user_locks: OrderedDict[object, asyncio.Lock] = OrderedDict()
+from typing import Hashable
+from weakref import WeakValueDictionary
 
 
-def get_user_lock(user_id: object) -> asyncio.Lock:
+# 锁的使用者和排队的协程持有强引用。release 到下一位获得锁之间
+# locked() 会短暂为 False，不能据此淘汰，最后一个使用者退出后再自动回收。
+_user_locks = WeakValueDictionary()
+
+
+def get_user_lock(user_id: Hashable) -> asyncio.Lock:
     """主服和体验服共用 TG 主键，未绑定账号使用 ('emby2', embyid)。"""
     lock = _user_locks.get(user_id)
-    if lock is not None:
-        _user_locks.move_to_end(user_id)
-        return lock
-    lock = asyncio.Lock()
-    _user_locks[user_id] = lock
-    if len(_user_locks) > _MAX_LOCKS:
-        to_evict = [
-            uid for uid, lk in _user_locks.items()
-            if not lk.locked() and uid != user_id
-        ]
-        for uid in to_evict[:len(_user_locks) - _MAX_LOCKS]:
-            _user_locks.pop(uid, None)
+    if lock is None:
+        lock = _user_locks[user_id] = asyncio.Lock()
     return lock

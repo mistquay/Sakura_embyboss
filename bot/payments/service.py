@@ -15,7 +15,7 @@ expired / failed）→ 提交。提交后依次：删除二维码、私聊「已
 """
 import asyncio
 import json
-from collections import OrderedDict
+from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -257,21 +257,14 @@ class StartedOrder:
     reused: bool = False
 
 
-_order_locks: "OrderedDict[int, asyncio.Lock]" = OrderedDict()
-_MAX_ORDER_LOCKS = 1024
+# 与用户操作锁分开。等待者仍持有引用，交接期间不能按 locked() 淘汰。
+_order_locks = WeakValueDictionary()
 
 
 def _order_lock(tg: int) -> asyncio.Lock:
     lock = _order_locks.get(tg)
     if lock is None:
         lock = _order_locks[tg] = asyncio.Lock()
-        if len(_order_locks) > _MAX_ORDER_LOCKS:
-            for uid in [u for u, lk in _order_locks.items() if not lk.locked() and u != tg]:
-                if len(_order_locks) <= _MAX_ORDER_LOCKS:
-                    break
-                _order_locks.pop(uid, None)
-    else:
-        _order_locks.move_to_end(tg)
     return lock
 
 
