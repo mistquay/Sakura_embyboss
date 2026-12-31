@@ -612,23 +612,34 @@ async def mp_config_panel(_, call):
                      f"日志频道：{moviepilot.download_log_chatid or '未设置'}",
                      buttons=mp_config_ikb())
 
-@bot.on_callback_query(filters.regex('^set_mp_status$') & admins_on_filter)
+def _schedule_download_sync(enabled):
+    if enabled:
+        return scheduler.add_job(sync_download_tasks, 'interval', seconds=60,
+                                 id='sync_download_tasks', replace_existing=True)
+    return scheduler.remove_job(job_id='sync_download_tasks')
+
+
+@bot.on_callback_query(filters.regex('^set_mp_status(?:-[01])?$') & admins_on_filter)
 async def set_mp_status(_, call):
     """设置点播功能开关"""
+    previous = moviepilot.status
+    target = call.data.endswith('-1')
+    if call.data == 'set_mp_status' or previous == target:
+        return await mp_config_panel(_, call)
+    if not _schedule_download_sync(target):
+        return await callAnswer(call, '任务调整失败，请检查日志', True)
     try:
-        moviepilot.status = not moviepilot.status
-        if moviepilot.status:
-            message = '👮🏻‍♂️ 您已开启 MoviePilot 点播功能'
-            scheduler.add_job(sync_download_tasks, 'interval', seconds=60, id='sync_download_tasks')
-        else:
-            message = '👮🏻‍♂️ 您已关闭 MoviePilot 点播功能'
-            scheduler.remove_job(job_id='sync_download_tasks')
-        
-        await callAnswer(call, message, True)
+        moviepilot.status = target
         save_config()
-        await mp_config_panel(_, call)
-    except Exception as e:
-        LOGGER.error(f"设置点播状态时出错: {str(e)}")
+    except Exception as exc:
+        moviepilot.status = previous
+        restored = _schedule_download_sync(previous)
+        LOGGER.error(f"设置点播状态失败 {type(exc).__name__}，调度回滚={restored}")
+        return await callAnswer(call, '保存失败，请检查任务状态和日志', True)
+
+    message = '👮🏻‍♂️ 您已开启 MoviePilot 点播功能' if target else '👮🏻‍♂️ 您已关闭 MoviePilot 点播功能'
+    await callAnswer(call, message, True)
+    await mp_config_panel(_, call)
 
 @bot.on_callback_query(filters.regex('^set_mp_price$') & admins_on_filter)
 async def set_mp_price(_, call):

@@ -529,24 +529,19 @@ def gog_rester_ikb(link=None) -> InlineKeyboardMarkup:
 
 
 def sched_buttons():
-    dayrank = '✅' if schedall.dayrank else '❎'
-    weekrank = '✅' if schedall.weekrank else '❎'
-    dayplayrank = '✅' if schedall.dayplayrank else '❎'
-    weekplayrank = '✅' if schedall.weekplayrank else '❎'
-    check_ex = '✅' if schedall.check_ex else '❎'
-    low_activity = '✅' if schedall.low_activity else '❎'
-    backup_db = '✅' if schedall.backup_db else '❎'
-    partition_check = '✅' if getattr(schedall, 'partition_check', True) else '❎'
     keyboard = InlineKeyboard(row_width=2)
-    keyboard.add(InlineButton(f'{dayrank} 播放日榜', f'sched-dayrank'),
-                 InlineButton(f'{weekrank} 播放周榜', f'sched-weekrank'),
-                 InlineButton(f'{dayplayrank} 观影日榜', f'sched-dayplayrank'),
-                 InlineButton(f'{weekplayrank} 观影周榜', f'sched-weekplayrank'),
-                 InlineButton(f'{check_ex} 到期保号', f'sched-check_ex'),
-                 InlineButton(f'{low_activity} 活跃保号', f'sched-low_activity'),
-                 InlineButton(f'{backup_db} 自动备份数据库', f'sched-backup_db'),
-                 InlineButton(f'{partition_check} 分区授权检查', f'sched-partition_check')
-                 )
+    items = (
+        ('dayrank', '播放日榜'), ('weekrank', '播放周榜'),
+        ('dayplayrank', '观影日榜'), ('weekplayrank', '观影周榜'),
+        ('check_ex', '到期保号'), ('low_activity', '活跃保号'),
+        ('backup_db', '自动备份数据库'), ('partition_check', '分区授权检查'),
+    )
+    buttons = []
+    for key, label in items:
+        enabled = getattr(schedall, key, key == 'partition_check')
+        icon = '✅' if enabled else '❎'
+        buttons.append(InlineButton(f'{icon} {label}', f'sched-{key}-{int(not enabled)}'))
+    keyboard.add(*buttons)
     keyboard.row(InlineButton(f'🫧 返回', 'manage'))
     return keyboard
 
@@ -623,7 +618,7 @@ def mp_config_ikb():
     elif moviepilot.lv == 'b':
         lv_text = '普通用户'
     keyboard = ikb([
-        [(f'{mp_status} 点播功能', 'set_mp_status')],
+        [(f'{mp_status} 点播功能', f'set_mp_status-{int(not moviepilot.status)}')],
         [('💰 设置点播价格', 'set_mp_price'), ('👥 设置用户权限', 'set_mp_lv')],
         [('📝 设置日志频道', 'set_mp_log_channel')],
         [('🔙 返回', 'back_config')]

@@ -1,4 +1,5 @@
 import asyncio
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from bot import LOGGER
 from bot.func_helper.utils import Singleton
@@ -7,8 +8,10 @@ from bot.func_helper.utils import Singleton
 class Scheduler(metaclass=Singleton):
     def __init__(self, timezone='Asia/Shanghai', misfire_grace_time=60, event_loop=None):
         # 创建一个AsyncIOScheduler对象，并传入时区、容忍度和事件循环参数
-        self.SCHEDULER = AsyncIOScheduler(timezone=timezone, misfire_grace_time=misfire_grace_time, max_instances=5,
-                                          event_loop=event_loop or asyncio.get_event_loop())
+        self.SCHEDULER = AsyncIOScheduler(
+            timezone=timezone, event_loop=event_loop or asyncio.get_event_loop(),
+            job_defaults={'misfire_grace_time': misfire_grace_time, 'max_instances': 1, 'coalesce': True},
+        )
         # 启动调度器
         self.SCHEDULER.start()
         # 设置日志级别为INFO
@@ -19,17 +22,23 @@ class Scheduler(metaclass=Singleton):
         # 调用调度器的add_job方法，添加定时任务
         try:
             self.SCHEDULER.add_job(func, trigger, **kwargs)
-            LOGGER.info(f"Added a job: {func.__name__} with {trigger} trigger and {kwargs} arguments.")
+            LOGGER.info(f"Added job {kwargs.get('id')} with {trigger} trigger.")
+            return True
         except Exception as e:
-            LOGGER.error(f"Failed to add a job: {e}")
+            LOGGER.error(f"Failed to add job {kwargs.get('id')}: {type(e).__name__}")
+            return False
 
     def remove_job(self, job_id=None, jobstore=None):
         # 调用调度器的remove_job方法，移除一个定时任务
         try:
             self.SCHEDULER.remove_job(job_id, jobstore)
             LOGGER.info(f"Removed a job: {job_id} from {jobstore}.")
+            return True
+        except JobLookupError:
+            return True
         except Exception as e:
-            LOGGER.error(f"Failed to remove a job: {e}")
+            LOGGER.error(f"Failed to remove job {job_id}: {type(e).__name__}")
+            return False
 
     def shutdown(self):
         # 调用调度器的shutdown方法，关闭调度器

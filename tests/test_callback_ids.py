@@ -528,3 +528,26 @@ def test_line_change_logs_only_audit_event(env, monkeypatch, caplog, method):
     with caplog.at_level("INFO", logger="bot-test"):
         run(getattr(mod, method)(None, SimpleNamespace(from_user=SimpleNamespace(id=1))))
     assert "private-marker" not in caplog.text
+
+
+@pytest.mark.parametrize("failure", [None, "scheduler", "save"])
+def test_mp_schedule_status_is_idempotent_and_saved_on_success(env, monkeypatch, failure):
+    from unittest.mock import AsyncMock, Mock
+    monkeypatch.setattr(bot, "Now", None, raising=False)
+    scheduler = SimpleNamespace(add_job=Mock(return_value=failure != "scheduler"), remove_job=Mock())
+    _stub_module(monkeypatch, "bot.func_helper.scheduler", scheduler=scheduler)
+    _stub_module(monkeypatch, "bot.scheduler.sync_mp_download", sync_download_tasks=AsyncMock())
+    spec = importlib.util.spec_from_file_location("config_panel", ROOT / "bot/modules/panel/config_panel.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.moviepilot = SimpleNamespace(status=False)
+    mod.save_config = Mock(side_effect=OSError if failure == "save" else None)
+    mod.callAnswer = mod.mp_config_panel = AsyncMock()
+    call = SimpleNamespace(data="set_mp_status-1")
+    run(mod.set_mp_status(None, call))
+    if not failure:
+        run(mod.set_mp_status(None, call))
+    assert mod.moviepilot.status is (failure is None)
+    scheduler.add_job.assert_called_once()
+    assert mod.save_config.call_count == int(failure != "scheduler")
+    assert scheduler.remove_job.call_count == int(failure == "save")

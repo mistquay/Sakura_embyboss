@@ -74,22 +74,35 @@ async def sched_panel(_, msg):
                       buttons=sched_buttons())
 
 
-@bot.on_callback_query(filters.regex('sched') & admins_on_filter)
+def _schedule(method, enabled):
+    args = args_dict[method]
+    if enabled:
+        return scheduler.add_job(action_dict[method], 'cron', replace_existing=True, **args)
+    return scheduler.remove_job(job_id=args['id'], jobstore='default')
+
+
+@bot.on_callback_query(filters.regex('^sched(?:-|$)') & admins_on_filter)
 async def sched_change_policy(_, call):
-    try:
-        method = call.data.split('-')[1]
-        # 根据method的值来添加或移除相应的任务
-        action = action_dict[method]
-        args = args_dict[method]
-        if getattr(schedall, method):
-            scheduler.remove_job(job_id=args['id'], jobstore='default')
-        else:
-            scheduler.add_job(action, 'cron', **args)
-        setattr(schedall, method, not getattr(schedall, method))
-        save_config()
-        await asyncio.gather(callAnswer(call, f'⭕️ {method} 更改成功'), sched_panel(_, call.message))
-    except IndexError:
-        await sched_panel(_, call.message)
+    parts = call.data.split('-')
+    if len(parts) != 3 or parts[1] not in action_dict or parts[2] not in ('0', '1'):
+        # 旧面板没有目标状态，只刷新，不反向切换。
+        return await sched_panel(_, call.message)
+
+    method, target = parts[1], parts[2] == '1'
+    previous = getattr(schedall, method)
+    if previous != target:
+        if not _schedule(method, target):
+            return await callAnswer(call, '任务调整失败，请检查日志')
+        try:
+            setattr(schedall, method, target)
+            save_config()
+        except Exception as exc:
+            setattr(schedall, method, previous)
+            restored = _schedule(method, previous)
+            LOGGER.error(f"保存定时任务 {method} 失败 {type(exc).__name__}，调度回滚={restored}")
+            return await callAnswer(call, '保存失败，请检查任务状态和日志')
+        await callAnswer(call, f'⭕️ {method} 更改成功')
+    await sched_panel(_, call.message)
 
 
 @bot.on_message(filters.command('check_ex', prefixes) & admins_on_filter)
@@ -102,7 +115,8 @@ async def check_ex_admin(_, msg):
         pass
     if confirm == 'true':
         send = await msg.reply("🍥 正在运行 【到期检测】。。。")
-        await asyncio.gather(check_expired(), send.edit("✅ 【到期检测结束】"))
+        await check_expired()
+        await send.edit("✅ 【到期检测结束】")
     else:
         await msg.reply("🔔 请输入 `/check_ex true` 确认运行")
 
@@ -133,7 +147,8 @@ async def run_low_ac(_, msg):
         pass
     if confirm == 'true':
         send = await msg.reply("⭕ 不活跃检测运行ing···")
-        await asyncio.gather(check_low_activity(), send.delete())
+        await check_low_activity()
+        await send.delete()
     else:
         await msg.reply("🔔 请输入 `/low_activity true` 确认运行")
 
