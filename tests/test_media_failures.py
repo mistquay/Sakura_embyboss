@@ -54,3 +54,33 @@ def test_unknown_create_result_never_deletes_anyone(media, response):
     media.main._request.return_value = media.result(bool(response is not None), response)
     assert not run(media.main.emby_create("acct", 5))
     assert media.main._request.await_count == 1
+
+
+@pytest.mark.parametrize("action", ["hide", "show"])
+@pytest.mark.parametrize("stage", ["user", "folders"])
+def test_library_lookup_outage_never_writes_an_empty_policy(media, action, stage):
+    svc = media.main
+    svc.user = AsyncMock(return_value=(stage != "user", {"Policy": {"EnabledFolders": ["keep"]}}))
+    svc._request.return_value = media.result(stage != "folders", [{"Guid": "one", "Name": "target"}])
+    svc.update_user_enabled_folder = AsyncMock(return_value=True)
+    change = getattr(svc, action + "_folders_by_names")
+    assert not run(change("acct", ["target"]))
+    svc.update_user_enabled_folder.assert_not_awaited()
+
+
+@pytest.mark.parametrize("result", [None, {}, {"Policy": None}])
+def test_policy_not_overwritten_when_current_policy_unknown(media, result):
+    svc = media.main
+    svc._request.side_effect = [media.result(result is not None, result), media.result(True)]
+    assert not run(svc.emby_change_policy("acct", disable=True))
+    assert svc._request.await_count == 1
+
+
+def test_policy_keeps_existing_folders(media):
+    svc = media.main
+    policy = {"EnabledFolders": ["keep"], "BlockedMediaFolders": ["hidden"], "EnableAllFolders": False}
+    svc._request.side_effect = [media.result(True, {"Policy": policy}), media.result(True)]
+    assert run(svc.emby_change_policy("acct", disable=True))
+    sent = svc._request.await_args.kwargs["json"]
+    assert sent["IsDisabled"] is True
+    assert all(sent[k] == v for k, v in policy.items())

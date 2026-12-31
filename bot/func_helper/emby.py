@@ -397,15 +397,15 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
             LOGGER.error(f"获取媒体库异常: {str(e)}")
             return None
 
-    async def get_folder_ids_by_names(self, folder_names: List[str]) -> List[str]:
+    async def get_folder_ids_by_names(self, folder_names: List[str]) -> Optional[List[str]]:
         """
         根据媒体库名称获取对应的ID列表
         :param folder_names: 媒体库名称列表
-        :return: 媒体库ID列表
+        :return: 媒体库ID列表，查询失败返回 None
         """
         try:
             result = await self._request('GET', f'/emby/Library/VirtualFolders?api_key={self.api_key}')
-            if result.success and result.data:
+            if result.success and isinstance(result.data, list):
                 folder_ids = []
                 for lib in result.data:
                     if lib.get('Name') in folder_names:
@@ -415,10 +415,10 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
                 return folder_ids
             else:
                 LOGGER.error(f"获取文件夹ID失败: {result.error}")
-                return []
+                return None
         except Exception as e:
             LOGGER.error(f"获取文件夹ID异常: {str(e)}")
-            return []
+            return None
 
     async def update_user_enabled_folder(self, emby_id: str, enabled_folder_ids: List[str] = None, blocked_media_folders: List[str] = None, 
                                 enable_all_folders: bool = True) -> bool:
@@ -436,7 +436,9 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
                 LOGGER.error(f"获取用户信息失败: {emby_id} - {user_result.error}")
                 return False
             
-            current_policy = user_result.data.get('Policy', {})
+            current_policy = user_result.data.get('Policy')
+            if not isinstance(current_policy, dict) or not current_policy:
+                return False
             
             # 更新策略中的文件夹访问设置
             updated_policy = current_policy.copy()
@@ -460,7 +462,7 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
             LOGGER.error(f"更新用户策略异常: {emby_id} - {str(e)}")
             return False
 
-    async def get_current_enabled_folder_ids(self, emby_id: str) -> Tuple[List[str], bool, List[str]]:
+    async def get_current_enabled_folder_ids(self, emby_id: str) -> Optional[Tuple[List[str], bool, List[str]]]:
         """
         获取当前启用的文件夹ID列表（处理 EnableAllFolders 的情况）
         :param emby_id: 用户ID
@@ -470,24 +472,27 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
             success, rep = await self.user(emby_id=emby_id)
             if not success:
                 LOGGER.error(f"获取用户信息失败: {emby_id}")
-                return [], False, []
+                return None
             
-            policy = rep.get("Policy", {})
+            policy = rep.get("Policy")
+            if not isinstance(policy, dict) or not policy:
+                return None
             enable_all_folders = policy.get("EnableAllFolders", False)
             blocked_media_folders = policy.get("BlockedMediaFolders", [])
             
             if enable_all_folders is True:
                 # 如果启用所有文件夹，需要获取所有媒体库的文件夹ID
                 all_libs = await self.get_emby_libs()
-                all_folder_ids = list(all_libs.keys()) if all_libs else []
-                return all_folder_ids, True, blocked_media_folders
+                if all_libs is None:
+                    return None
+                return list(all_libs), True, blocked_media_folders
             else:
                 current_enabled_folders = policy.get("EnabledFolders", [])
                 return current_enabled_folders, False, blocked_media_folders
                 
         except Exception as e:
             LOGGER.error(f"获取当前启用文件夹ID异常: {emby_id} - {str(e)}")
-            return [], False, []
+            return None
 
     async def hide_folders_by_names(self, emby_id: str, folder_names: List[str]) -> bool:
         """
@@ -498,10 +503,15 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
         """
         try:
             # 获取当前启用的文件夹ID列表
-            current_enabled_folders, enable_all_folders, blocked_media_folders = await self.get_current_enabled_folder_ids(emby_id)
+            current = await self.get_current_enabled_folder_ids(emby_id)
+            if current is None:
+                return False
+            current_enabled_folders, enable_all_folders, blocked_media_folders = current
             
             # 获取要隐藏的媒体库对应的文件夹ID
             hide_folder_ids = await self.get_folder_ids_by_names(folder_names)
+            if hide_folder_ids is None:
+                return False
             
             if not hide_folder_ids:
                 LOGGER.warning(f"未找到要隐藏的媒体库: {folder_names}")
@@ -533,7 +543,10 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
         """
         try:
             # 获取当前启用的文件夹ID列表
-            current_enabled_folders, enable_all_folders, blocked_media_folders = await self.get_current_enabled_folder_ids(emby_id)
+            current = await self.get_current_enabled_folder_ids(emby_id)
+            if current is None:
+                return False
+            current_enabled_folders, enable_all_folders, blocked_media_folders = current
             
             # 如果已经启用所有文件夹，则不需要修改
             if enable_all_folders is True:
@@ -545,6 +558,8 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
             
             # 获取要显示的媒体库对应的文件夹ID
             show_folder_ids = await self.get_folder_ids_by_names(folder_names)
+            if show_folder_ids is None:
+                return False
             
             if not show_folder_ids:
                 LOGGER.warning(f"未找到要显示的媒体库: {folder_names}")
@@ -660,20 +675,18 @@ class Embyservice(PlaybackStatsMixin, metaclass=Singleton):
         :return: 是否成功
         """
         try:
-            current_policy = {}
             user_result = await self._request('GET', f'/emby/Users/{emby_id}')
-            if user_result.success:
-                current_policy = user_result.data.get("Policy", {}) if user_result.data else {}
-            else:
-                LOGGER.warning(f"获取用户当前策略失败，将使用默认策略更新: {emby_id} - {user_result.error}")
+            current_policy = user_result.data.get("Policy") if isinstance(user_result.data, dict) else None
+            if not user_result.success or not isinstance(current_policy, dict) or not current_policy:
+                LOGGER.warning(f"获取用户当前策略失败，跳过更新: {emby_id}")
+                return False
 
             policy = create_policy(admin=admin, disable=disable)
-            if current_policy:
-                policy.update({
-                    "EnableAllFolders": current_policy.get("EnableAllFolders", False),
-                    "EnabledFolders": current_policy.get("EnabledFolders", []),
-                    "BlockedMediaFolders": current_policy.get("BlockedMediaFolders", policy.get("BlockedMediaFolders", [])),
-                })
+            policy.update({
+                "EnableAllFolders": current_policy.get("EnableAllFolders", False),
+                "EnabledFolders": current_policy.get("EnabledFolders", []),
+                "BlockedMediaFolders": current_policy.get("BlockedMediaFolders", policy.get("BlockedMediaFolders", [])),
+            })
 
             result = await self._request('POST', f'/emby/Users/{emby_id}/Policy', json=policy)
             if result.success:
