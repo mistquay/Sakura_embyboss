@@ -35,7 +35,11 @@ def _favorite_recipients(item_id):
         rows = session.query(EmbyFavorites, Emby).join(
             Emby, EmbyFavorites.embyid == Emby.embyid
         ).filter(EmbyFavorites.item_id == item_id, Emby.tg.isnot(None)).all()
-        return [user.tg for _, user in rows]
+        # 同一条收藏关联多个 TG 时无法判断归属，不能把观看偏好发给任一方。
+        recipients = {}
+        for favorite, user in rows:
+            recipients[favorite] = user.tg if favorite not in recipients else None
+        return [tg for tg in recipients.values() if tg is not None]
     finally:
         session.close()
 

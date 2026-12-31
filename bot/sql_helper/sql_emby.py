@@ -301,7 +301,7 @@ def sql_get_emby_by_embyid(embyid):
         return None
     with Session() as session:
         try:
-            return session.query(Emby).filter(Emby.embyid == str(embyid)).first()
+            return session.query(Emby).filter(Emby.embyid == str(embyid)).one_or_none()
         except Exception:
             return None
 

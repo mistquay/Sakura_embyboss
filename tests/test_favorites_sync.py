@@ -73,6 +73,29 @@ def test_no_longer_bound_name_does_not_receive_favorite(jobs, favorites):
     assert bot.bot.send_message.await_args.kwargs["chat_id"] == 10
 
 
+@pytest.mark.parametrize("event", ["favorite", "series", "actor"])
+def test_duplicate_bindings_keep_favorites_private(jobs, favorites, event):
+    add_user(20, "main", "b")
+    if event == "favorite":
+        mod = jobs.load("web/api/webhook/favorites")
+        request = NS(headers={"content-type": "application/json"}, json=AsyncMock(return_value={
+            "User": {"Id": "main", "Name": "u10"},
+            "Item": {"Id": "other", "Name": "movie", "UserData": {"IsFavorite": True}},
+        }))
+        assert run(mod.handle_favorite_webhook(request))["status"] == "success"
+        assert {f.item_id for f in sql_get_favorites("main")} == {"old", "other"}
+        bot.bot.send_message.assert_not_awaited()
+    else:
+        add_user(30, "unique", "b")
+        assert sql_add_favorites("unique", "u30", "old", "old")
+        media = jobs.load("web/api/webhook/media")
+        if event == "series":
+            run(media.check_and_notify_series_update({"SeriesId": "old"}))
+        else:
+            run(media.check_and_notify_person_update({"Id": "movie", "People": [{"Type": "Actor", "Id": "old"}]}))
+        assert [c.kwargs["chat_id"] for c in bot.bot.send_message.await_args_list] == [30]
+
+
 def test_favorite_event_without_state_does_not_cancel(favorites, jobs):
     mod = jobs.load("web/api/webhook/favorites")
     request = NS(headers={"content-type": "application/json"}, json=AsyncMock(return_value={
