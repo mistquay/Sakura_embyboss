@@ -806,7 +806,7 @@ async def xs_admin_user(_, call):
     btn.append(('🗂 档案', f'xsq:u:{tg}'))
     btn.append(('🔙 列表', f'xsq:l:{sid_hex}:0'))
     shown = await editMessage(call, text, buttons=ikb([btn]))
-    if shown is not False and a.embyid:
+    if shown is True and a.embyid:
         _account_prompt(call, a, action='disable' if a.lv == 'b' else 'enable')
 
 
@@ -863,7 +863,7 @@ async def xs_admin_delete_ask(_, call):
             [('🔙 取消', f'xsa:u:{sid_hex}:{tg}')],
         ]),
     )
-    if shown is not False:
+    if shown is True:
         _account_prompt(call, a, action='admin_delete')
 
 

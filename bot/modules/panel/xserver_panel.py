@@ -612,7 +612,7 @@ async def xs_del(_, call):
     shown = await editMessage(call, f'**⚠️ 确认注销 `{a.name}` ？**\n\n账号将被立即删除，名额归还。',
                       buttons=ikb([[('🎯 确认注销', f'xs:dc:{_enc(sid)}')],
                                    [('🔙 取消', f'xs:h:{_enc(sid)}')]]))
-    if shown is not False:
+    if shown is True:
         _account_prompt(call, a)
 
 

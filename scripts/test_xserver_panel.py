@@ -669,6 +669,32 @@ class OpenFlowTests(unittest.TestCase):
         self.assertEqual(sx.xacc_get("test", 111).embyid, "next")
         self.assertEqual(sx.xquota_get("test").used, 1)
 
+    def test_failed_panel_refresh_cannot_retarget_old_buttons(self):
+        from unittest.mock import AsyncMock, patch
+        setup_server()
+        add_main(111)
+        svc = FakeService()
+        patch_service(svc)
+        open_account(FakeCall(111), "test", "t_old", "pw", "9")
+        sid = xp._enc("test")
+
+        def show():
+            run(xp.xs_del(None, FakeCall(111, f"xs:d:{sid}")))
+            run(xa.xs_admin_user(None, FakeCall(1, f"xsa:u:{sid}:111")))
+            run(xa.xs_admin_delete_ask(None, FakeCall(1, f"xsa:ox:{sid}:111")))
+
+        show()
+        sx.xacc_update("test", 111, embyid="next")
+        with patch.object(xp, "editMessage", AsyncMock(return_value=None)), \
+             patch.object(xa, "editMessage", AsyncMock(return_value="connection error")):
+            show()
+        run(xa.xs_admin_disable(None, FakeCall(1, f"xsa:od:{sid}:111")))
+        run(xa.xs_admin_delete_cb(None, FakeCall(1, f"xsa:oxc:{sid}:111")))
+        run(xp.xs_del_confirm(None, FakeCall(111, f"xs:dc:{sid}")))
+        self.assertEqual(svc.policy, [])
+        self.assertEqual(svc.deleted, [])
+        self.assertEqual(sx.xacc_get("test", 111).embyid, "next")
+
     def test_delme_releases_quota(self):
         setup_server()
         add_main(111)

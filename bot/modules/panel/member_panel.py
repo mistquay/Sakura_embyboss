@@ -412,7 +412,7 @@ async def del_me(_, call):
                 shown = await editMessage(call, '**⚠️ 如果您的账户到期，我们将封存您的账户，但仍保留数据'
                                         '而如果您选择删除，这意味着服务器会将您此前的活动数据全部删除。\n**',
                                   buttons=del_me_ikb())
-                if shown is not False:
+                if shown is True:
                     _del_verified.set(call.from_user.id, (call.message.id, e.embyid))
             else:
                 await m.delete()

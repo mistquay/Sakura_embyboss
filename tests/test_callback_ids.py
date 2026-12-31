@@ -190,6 +190,18 @@ def test_self_delete_uses_full_uuid_from_db(env):
     assert "已经为您删除" in env.ui.last("edit")[1]
 
 
+@pytest.mark.parametrize("failed_edit", [None, "connection error"])
+def test_delete_needs_successful_confirmation_edit(env, monkeypatch, failed_edit):
+    from unittest.mock import AsyncMock
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(USER, embyid=UUID, lv="b")
+    sql_update_emby(Emby.tg == USER, pwd2="1234")
+    monkeypatch.setattr(env.mp, "editMessage", AsyncMock(side_effect=[True, failed_edit]))
+    _verify_delme(env, USER)
+    click(env, USER, "delemby")
+    assert not env.emby.deleted and get_user(USER).embyid == UUID
+
+
 def test_delete_confirmation_expires_when_account_changes(env):
     from bot.sql_helper.sql_emby import Emby, sql_update_emby
     add_user(USER, embyid=UUID, lv="b")
