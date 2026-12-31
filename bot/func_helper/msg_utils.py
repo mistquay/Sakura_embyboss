@@ -310,11 +310,11 @@ async def callAsk(callbackquery, text, timer: int = 120, button=None):
         return False
 
 
-async def ask_return(update, text, timer: int = 120, button=None):
+async def ask_return(update, text, timer: int = 120, button=None, *, text_only=False):
     if isinstance(update, CallbackQuery):
         update = update.message
     try:
-        return await update.chat.ask(text=text, timeout=timer)
+        return await update.chat.ask(text=text, timeout=timer, filters=filters.text if text_only else None)
     except ListenerStopped:
         return None
     except ListenerTimeout:

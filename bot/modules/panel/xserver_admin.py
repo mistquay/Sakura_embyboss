@@ -301,7 +301,7 @@ async def xs_edit_field(_, call):
         return await callAnswer(call, '⚠️ 服务器不存在', True)
     hint, caster, validator = _SET_HINTS[field]
     shown = '（已设置，输入新值将覆盖）' if field == 'api' and xc.api else getattr(xc, field)
-    msg = await ask_return(call, text=f'{hint}\n\n当前值：`{shown}`\n\n取消 /cancel',
+    msg = await ask_return(call, text_only=True, text=f'{hint}\n\n当前值：`{shown}`\n\n取消 /cancel',
                            timer=120)
     if not msg:
         return
@@ -362,7 +362,7 @@ async def xs_quota_set(_, call):
     sid_hex, pool = call.data.split(':')[2], call.data.split(':')[3]
     pool = pool if pool in (POOL_MAIN, POOL_OPEN) else POOL_MAIN
     sid = _dec(sid_hex)
-    msg = await ask_return(call,
+    msg = await ask_return(call, text_only=True,
                            text=f'🎚 发送 {POOL_LABEL[pool]} 的**总名额**数字（取消 /cancel）',
                            timer=120)
     if not msg:
@@ -406,7 +406,7 @@ async def xs_toggle_channel(_, call):
 @bot.on_callback_query(filters.regex('^xsa:pc:') & admins_on_filter)
 async def xs_points_cost(_, call):
     sid = _dec(call.data.split(':')[2])
-    msg = await ask_return(call, text=f'💰 发送新的积分开号单价（{sakura_b}，取消 /cancel）',
+    msg = await ask_return(call, text_only=True, text=f'💰 发送新的积分开号单价（{sakura_b}，取消 /cancel）',
                            timer=120)
     if not msg:
         return
@@ -469,7 +469,7 @@ async def xs_create_code_ask(_, call):
             '🎫 **【开体验服资格码 · {name}】**\n\n'
             '请在2min内发送 `[数量][空格][天数]`，例：`3 30`\n'
             '· 用户兑换后获得 N 天开号资格（开号时有效期=资格天数）\n')
-    msg = await ask_return(call, text=what.format(name=xc.name) + '退出 /cancel', timer=120)
+    msg = await ask_return(call, text_only=True, text=what.format(name=xc.name) + '退出 /cancel', timer=120)
     if not msg:
         return
     if msg.text.strip() == '/cancel':

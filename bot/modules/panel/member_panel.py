@@ -40,7 +40,7 @@ _del_verified = Cache(maxsize=1024, ttl=DEL_VERIFY_TTL, timer=time.monotonic)
 
 # 创号函数（paid_order：已付款的注册订单，付款前已检查过名额，开号跳过名额与注册资格检查）
 async def create_user(_, call, stats, paid_order=None):
-    msg = await ask_return(call,
+    msg = await ask_return(call, text_only=True,
                            text='🤖**注意：您已进入注册状态:\n\n• 请在2min内输入 `[用户名][空格][安全码]`\n• 举个例子🌰：`苏苏 1234`**\n\n• 用户名中不限制中/英文/emoji，🚫**特殊字符**'
                                 '\n• 安全码为敏感操作时附加验证，请填入最熟悉的数字4~6位；退出请点 /cancel', timer=120,
                            button=close_it_ikb)
@@ -623,7 +623,7 @@ async def user_emby_unblock(_, call):
 @bot.on_callback_query(filters.regex('^exchange$') & user_in_group_on_filter)
 async def call_exchange(_, call):
     await asyncio.gather(callAnswer(call, '🔋 使用注册/续期码'), deleteMessage(call))
-    msg = await ask_return(call, text='🔋 **【使用注册/续期码】**：\n\n'
+    msg = await ask_return(call, text_only=True, text='🔋 **【使用注册/续期码】**：\n\n'
                                       f'- 请在120s内对我发送你的注册/续期码，形如\n`{ranks.logo}-xx-xxxx`\n退出点 /cancel',
                            button=re_exchange_b_ikb)
     if not msg:
@@ -638,7 +638,7 @@ async def call_exchange(_, call):
 @bot.on_callback_query(filters.regex('^partitioncode$') & user_in_group_on_filter)
 async def call_partition_code(_, call):
     await asyncio.gather(callAnswer(call, '🎟️ 使用分区码'), deleteMessage(call))
-    msg = await ask_return(call, text='🎟️ **【使用分区码】**：\n\n- 请在120s内发送分区码\n- 退出点 /cancel',
+    msg = await ask_return(call, text_only=True, text='🎟️ **【使用分区码】**：\n\n- 请在120s内发送分区码\n- 退出点 /cancel',
                            button=re_exchange_b_ikb)
     if not msg:
         return
@@ -655,7 +655,7 @@ async def call_wl_exchange(_, call):
     if not _open.use_whitelist_code:
         return await callAnswer(call, '❌ 管理员未开启白名单码功能', True)
     await asyncio.gather(callAnswer(call, '🔑 使用白名单激活码'), deleteMessage(call))
-    msg = await ask_return(call, text='🔑 **【使用白名单激活码】**：\n\n'
+    msg = await ask_return(call, text_only=True, text='🔑 **【使用白名单激活码】**：\n\n'
                                       f'- 请在120s内发送白名单激活码，形如\n`{ranks.logo}-Whitelist_xxxx`\n退出点 /cancel',
                            button=re_exchange_b_ikb)
     if not msg:

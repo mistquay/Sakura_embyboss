@@ -545,7 +545,7 @@ async def xs_create(_, call):
     days = _offer_days(xc, kind, a)
     retry_buttons = _result_buttons(sid, 'c')
     await callAnswer(call, f'🧪 {xc.name}单独开号')
-    msg = await ask_return(call,
+    msg = await ask_return(call, text_only=True,
                            text=f'🧪 **{xc.name} 开号**:\n\n'
                                 f'{_offer_text(xc, kind, cost, balance, a)}\n\n'
                                 '• 请在2min内输入 `[用户名][空格][安全码]`\n'

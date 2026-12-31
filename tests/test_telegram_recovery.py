@@ -7,6 +7,7 @@ from pyrogram.errors import ListenerStopped
 
 from bot.func_helper import msg_utils as msg
 from conftest import run
+from test_callback_ids import env
 
 
 @pytest.fixture
@@ -59,3 +60,29 @@ def test_stopped_listeners_end_without_unhandled_exception(telegram, method):
         assert run(msg.ask_return(telegram, "prompt")) is None
     else:
         assert run(getattr(msg, method)(telegram)) is False
+
+
+@pytest.mark.parametrize("action", ["create_user", "call_exchange", "call_partition_code", "call_wl_exchange"])
+def test_text_prompts_keep_waiting_past_nontext_messages(env, monkeypatch, action):
+    from pyrogram.types import Message
+
+    async def ask(**kwargs):
+        photo = Message(id=1, text=None)
+        if kwargs.get("filters") and not await kwargs["filters"](None, photo):
+            raise ListenerStopped
+        return photo
+
+    monkeypatch.setattr(env.mp._open, "use_whitelist_code", True, raising=False)
+    env.mp.deleteMessage = env.mp.callAnswer = AsyncMock()
+    env.mp.rgs_code = AsyncMock()
+    prompt = NS(chat=NS(ask=ask))
+    args = [False] if action == "create_user" else []
+    run(getattr(env.mp, action)(None, prompt, *args))
+    env.mp.rgs_code.assert_not_awaited()
+
+
+def test_announcement_can_still_collect_media():
+    photo = NS(text=None)
+    ask = AsyncMock(return_value=photo)
+    assert run(msg.ask_return(NS(chat=NS(ask=ask)), "announcement")) is photo
+    assert ask.await_args.kwargs.get("filters") is None

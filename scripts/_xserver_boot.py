@@ -197,7 +197,7 @@ def boot():
         captured.append(("delete",))
         return True
 
-    async def ask_return(update, text, timer=120, button=None):
+    async def ask_return(update, text, timer=120, button=None, *, text_only=False):
         captured.append(("ask", text))
         return getattr(update, "_ask_reply", None)
 
