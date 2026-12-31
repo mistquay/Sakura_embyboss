@@ -7,170 +7,152 @@ from pyrogram.errors import FloodWait
 from sqlalchemy import and_
 from asyncio import sleep
 from bot import bot, group, LOGGER, _open, config
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.emby import emby
 from bot.func_helper.utils import tem_deluser
-from bot.sql_helper.sql_emby import Emby, get_all_emby, sql_update_emby
+from bot.sql_helper.sql_emby import Emby, get_all_emby, sql_get_emby_by_tg, sql_update_emby
 from bot.sql_helper.sql_emby2 import get_all_emby2, Emby2, sql_update_emby2
 
 
-async def check_expired():
-    # 询问 到期时间的用户，判断有无积分，有则续期，无就禁用
-    rst = get_all_emby(and_(Emby.ex < datetime.now(), Emby.lv == 'b'))
-    if rst is None:
-        return LOGGER.info('【到期检测】- 等级 b 无到期用户，跳过')
-    ext = (datetime.now() + timedelta(days=30))
-    for r in rst:
-        if r.us >= 30:
-            b = r.us - 30
-            if sql_update_emby(Emby.tg == r.tg, ex=ext, us=b):
-                text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
-                       f'在当前时间自动续期30天\n' \
-                       f'📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
-                LOGGER.info(text)
-            else:
-                text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
-                       f'自动续期失败，请联系闺蜜（管理）'
-                LOGGER.error(text)
+async def _notify(chat, text, forward=False):
+    # 发送或转发重试也可能失败，不能影响后续账号。
+    try:
+        try:
+            sent = await bot.send_message(chat, text)
+        except FloodWait as exc:
+            await sleep(exc.value * 1.2)
+            sent = await bot.send_message(chat, text)
+        if forward:
             try:
-                await bot.send_message(r.tg, text)
-            except FloodWait as f:
-                LOGGER.warning(str(f))
-                await sleep(f.value * 1.2)
-                await bot.send_message(r.tg, text)
-            except Exception as e:
-                LOGGER.error(e)
+                await sent.forward(group[0])
+            except FloodWait as exc:
+                await sleep(exc.value * 1.2)
+                await sent.forward(group[0])
+    except Exception as exc:
+        LOGGER.warning(f'【到期检测】通知失败：{type(exc).__name__}')
 
-        elif _open.exchange and r.iv >= _open.exchange_cost:
-            b = r.iv - _open.exchange_cost
-            if sql_update_emby(Emby.tg == r.tg, ex=ext, iv=b):
-                text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
-                       f'在当前时间自动续期30天\n' \
-                       f'📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
-                LOGGER.info(text)
-            else:
-                text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n续期失败，请联系闺蜜（管理）'
-                LOGGER.error(text)
-            try:
-                await bot.send_message(r.tg, text)
-            except FloodWait as f:
-                LOGGER.warning(str(f))
-                await sleep(f.value * 1.2)
-                await bot.send_message(r.tg, text)
-            except Exception as e:
-                LOGGER.error(e)
 
+async def _check_active(r, ext, match):
+    if (r.us or 0) >= 30:
+        b = r.us - 30
+        if sql_update_emby(match, ex=ext, us=b):
+            text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
+                   f'在当前时间自动续期30天\n' \
+                   f'📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
+            LOGGER.info(text)
         else:
-            if await emby.emby_change_policy(emby_id=r.embyid, disable=True):
-                dead_day = r.ex + timedelta(days=config.freeze_days)
-                if sql_update_emby(Emby.tg == r.tg, lv='c'):
-                    text = f'【到期检测】\n#id{r.tg} 到期禁用 [{r.name}](tg://user?id={r.tg})\n将为您封存至 {dead_day.strftime("%Y-%m-%d")}，请及时续期'
-                    LOGGER.info(text)
-                else:
-                    text = f'【到期检测】\n#id{r.tg} 到期禁用 [{r.name}](tg://user?id={r.tg}) 已禁用，数据库写入失败'
-                    LOGGER.warning(text)
-            else:
-                text = f'【到期检测】\n#id{r.tg} 到期禁用 [{r.name}](tg://user?id={r.tg}) embyapi操作失败'
-                LOGGER.error(text)
-            try:
-                send = await bot.send_message(r.tg, text)
-                await send.forward(group[0])
-            except FloodWait as f:
-                LOGGER.warning(str(f))
-                await sleep(f.value * 1.2)
-                send = await bot.send_message(r.tg, text)
-                await send.forward(group[0])
-            except Exception as e:
-                LOGGER.error(e)
+            text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
+                   f'自动续期失败，请联系闺蜜（管理）'
+            LOGGER.error(text)
+        return text, False
 
-    rsc = get_all_emby(and_(Emby.ex < datetime.now(), Emby.lv == 'c'))
-    if rsc is None:
-        return LOGGER.info('【到期检测】- 等级 c 无到期用户，跳过')
-    for c in rsc:
-        if c.us >= 30:
-            c_us = c.us - 30
-            if await emby.emby_change_policy(emby_id=c.embyid, disable=False):
-                if sql_update_emby(Emby.tg == c.tg, lv='b', ex=ext, us=c_us):
-                    text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n' \
-                           f'在当前时间自动续期30天\n📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
-                    LOGGER.info(text)
-                else:
-                    text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 数据库写入失败，请联系管理'
-                    LOGGER.warning(text)
-            else:
-                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) embyapi操作失败'
-                LOGGER.error(text)
-            try:
-                await bot.send_message(c.tg, text)
-            except FloodWait as f:
-                LOGGER.warning(str(f))
-                await sleep(f.value * 1.2)
-                await bot.send_message(c.tg, text)
-            except Exception as e:
-                LOGGER.error(e)
-
-        elif _open.exchange and c.iv >= _open.exchange_cost:
-            c_iv = c.iv - _open.exchange_cost
-            if await emby.emby_change_policy(emby_id=c.embyid, disable=False):
-                if sql_update_emby(Emby.tg == c.tg, lv='b', ex=ext, iv=c_iv):
-                    text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n在当前时间自动续期30天\n📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
-                    LOGGER.info(text)
-                else:
-                    text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 已禁用，数据库写入失败，请联系管理'
-                    LOGGER.warning(text)
-            else:
-                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) embyapi操作失败，请联系管理'
-                LOGGER.error(text)
-            try:
-                await bot.send_message(c.tg, text)
-            except FloodWait as f:
-                LOGGER.warning(str(f))
-                await sleep(f.value * 1.2)
-                await bot.send_message(c.tg, text)
-            except Exception as e:
-                LOGGER.error(e)
-
+    elif _open.exchange and (r.iv or 0) >= _open.exchange_cost:
+        b = r.iv - _open.exchange_cost
+        if sql_update_emby(match, ex=ext, iv=b):
+            text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n' \
+                   f'在当前时间自动续期30天\n' \
+                   f'📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
+            LOGGER.info(text)
         else:
-            delete_day = c.ex + timedelta(days=config.freeze_days)
-            if datetime.now() < delete_day:
-                continue
-            if await emby.emby_del(emby_id=c.embyid):
-                sql_update_emby(Emby.embyid == c.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None,
-                                ex=None)
-                tem_deluser()
-                text = f'【到期检测】\n#id{c.tg} 删除账户 [{c.name}](tg://user?id={c.tg})\n已到期 {config.freeze_days} 天，执行清除任务。期待下次与你相遇'
+            text = f'【到期检测】\n#id{r.tg} 续期账户 [{r.name}](tg://user?id={r.tg})\n续期失败，请联系闺蜜（管理）'
+            LOGGER.error(text)
+        return text, False
+
+    else:
+        if await emby.emby_change_policy(emby_id=r.embyid, disable=True):
+            dead_day = r.ex + timedelta(days=config.freeze_days)
+            if sql_update_emby(match, lv='c'):
+                text = f'【到期检测】\n#id{r.tg} 到期禁用 [{r.name}](tg://user?id={r.tg})\n将为您封存至 {dead_day.strftime("%Y-%m-%d")}，请及时续期'
                 LOGGER.info(text)
             else:
-                text = f'【到期检测】\n#id{c.tg} #删除账户 [{c.name}](tg://user?id={c.tg})\n到期删除失败，请检查以免无法进行后续使用'
+                text = f'【到期检测】\n#id{r.tg} 到期禁用 [{r.name}](tg://user?id={r.tg}) 已禁用，数据库写入失败'
                 LOGGER.warning(text)
-            try:
-                send = await bot.send_message(c.tg, text)
-                await send.forward(group[0])
-            except FloodWait as f:
-                LOGGER.warning(str(f))
-                await sleep(f.value * 1.2)
-                send = await bot.send_message(c.tg, text)
-                await send.forward(group[0])
-            except Exception as e:
-                LOGGER.error(e)
+        else:
+            text = f'【到期检测】\n#id{r.tg} 到期禁用 [{r.name}](tg://user?id={r.tg}) embyapi操作失败'
+            LOGGER.error(text)
+        return text, True
+
+
+async def _check_frozen(c, ext, match):
+    if (c.us or 0) >= 30:
+        c_us = c.us - 30
+        if await emby.emby_change_policy(emby_id=c.embyid, disable=False):
+            if sql_update_emby(match, lv='b', ex=ext, us=c_us):
+                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n' \
+                       f'在当前时间自动续期30天\n📅实时到期: {ext.strftime("%Y-%m-%d %H:%M:%S")}'
+                LOGGER.info(text)
+            else:
+                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 数据库写入失败，请联系管理'
+                LOGGER.warning(text)
+        else:
+            text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) embyapi操作失败'
+            LOGGER.error(text)
+        return text, False
+
+    elif _open.exchange and (c.iv or 0) >= _open.exchange_cost:
+        c_iv = c.iv - _open.exchange_cost
+        if await emby.emby_change_policy(emby_id=c.embyid, disable=False):
+            if sql_update_emby(match, lv='b', ex=ext, iv=c_iv):
+                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg})\n在当前时间自动续期30天\n📅实时到期：{ext.strftime("%Y-%m-%d %H:%M:%S")}'
+                LOGGER.info(text)
+            else:
+                text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) 已禁用，数据库写入失败，请联系管理'
+                LOGGER.warning(text)
+        else:
+            text = f'【到期检测】\n#id{c.tg} 解封账户 [{c.name}](tg://user?id={c.tg}) embyapi操作失败，请联系管理'
+            LOGGER.error(text)
+        return text, False
+
+    else:
+        delete_day = c.ex + timedelta(days=config.freeze_days)
+        if datetime.now() < delete_day:
+            return None
+        if await emby.emby_del(emby_id=c.embyid):
+            if not sql_update_emby(match, embyid=None, name=None, pwd=None, pwd2=None, lv='d', cr=None, ex=None):
+                LOGGER.error(f'【到期检测】远端已删除，本地清理失败 tg={c.tg}')
+                return '⚠️ 到期账号已删除，数据库清理失败，请联系管理。', True
+            tem_deluser()
+            text = f'【到期检测】\n#id{c.tg} 删除账户 [{c.name}](tg://user?id={c.tg})\n已到期 {config.freeze_days} 天，执行清除任务。期待下次与你相遇'
+            LOGGER.info(text)
+        else:
+            text = f'【到期检测】\n#id{c.tg} #删除账户 [{c.name}](tg://user?id={c.tg})\n到期删除失败，请检查以免无法进行后续使用'
+            LOGGER.warning(text)
+        return text, True
+
+
+async def check_expired():
+    ext = datetime.now() + timedelta(days=30)
+    for level, check in (('b', _check_active), ('c', _check_frozen)):
+        now = datetime.now()
+        rows = get_all_emby(and_(Emby.ex < now, Emby.lv == level))
+        if rows is None:
+            return LOGGER.warning('【到期检测】查询失败，跳过本轮')
+        for candidate in rows:
+            # 扫描和逐个执行之间可能已经续期、升白名单或换号，锁内重新核对。
+            async with get_user_lock(candidate.tg):
+                user = sql_get_emby_by_tg(candidate.tg)
+                if (not user or not user.embyid or user.embyid != candidate.embyid or
+                        user.lv != level or not user.ex or user.ex >= now):
+                    continue
+                match = and_(Emby.tg == user.tg, Emby.embyid == user.embyid,
+                             Emby.lv == level, Emby.ex == user.ex)
+                notice = await check(user, ext, match)
+            if notice:
+                await _notify(user.tg, *notice)
 
     rseired = get_all_emby2(and_(Emby2.lv == 'b', Emby2.expired == 0, Emby2.ex < datetime.now()))
     if rseired is None:
         return LOGGER.info(f'【封禁检测】- emby2 无数据，跳过')
     for e in rseired:
-        print(e.embyid)
+        match = and_(Emby2.embyid == e.embyid, Emby2.ex == e.ex, Emby2.expired == 0, Emby2.lv == 'b')
+        if not e.embyid or not get_all_emby2(match):
+            continue
         if await emby.emby_change_policy(emby_id=e.embyid, disable=True):
-            if sql_update_emby2(Emby2.embyid == e.embyid, expired=1, lv='c'):
+            if sql_update_emby2(match, expired=1, lv='c'):
                 text = f"【封禁检测】- 到期封印非TG账户 [{e.name}](google.com?q={e.embyid}) Done！"
                 LOGGER.info(text)
             else:
                 text = f'【封禁检测】- 到期封印非TG账户：`{e.name}` 数据库更改失败'
         else:
             text = f'【封禁检测】- 到期封印非TG账户：`{e.name}` embyapi操作失败，请手动处理'
-        try:
-            await bot.send_message(group[0], text)
-        except FloodWait as f:
-            LOGGER.warning(str(f))
-            await sleep(f.value * 1.2)
-            await bot.send_message(group[0], text)
-        except Exception as e:
-            LOGGER.error(e)
+        await _notify(group[0], text)

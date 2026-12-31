@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Optional, Tuple
 
 from bot import LOGGER
+from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.renew_rule import PERMANENT_EX, RenewOutcome, apply_renew
 from bot.payments import group_notice, service
 from bot.payments.base import log_safe
@@ -116,7 +117,14 @@ def renew_done_text(order: PayOrder, outcome: RenewOutcome) -> str:
 
 async def fulfill_renew(order: PayOrder) -> str:
     no = order.out_trade_no
-    result, outcome, embyid = await asyncio.to_thread(_renew_tx, no)
+    async with get_user_lock(order.tg):
+        result, outcome, embyid = await asyncio.to_thread(_renew_tx, no)
+        if result == "done" and outcome.restore_policy:
+            try:
+                if not await _emby_enabler(embyid):
+                    LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}")
+            except Exception as e:
+                LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}: {type(e).__name__}")
     if result == "already":
         return service.FULFILL_ALREADY
     if result == "skipped":
@@ -126,12 +134,6 @@ async def fulfill_renew(order: PayOrder) -> str:
     if result != "done":
         raise RuntimeError("续期开通失败（数据库）")
     LOGGER.info(f"付费续期完成 out_trade_no={log_safe(no)} tg={order.tg} ex={outcome.ex_new}")
-    if outcome.restore_policy:
-        try:
-            if not await _emby_enabler(embyid):
-                LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}")
-        except Exception as e:  # noqa: BLE001  与续期码一致：失败只记日志
-            LOGGER.error(f"【付费续期】恢复账户策略失败 out_trade_no={log_safe(no)}: {type(e).__name__}")
     await service.send_user_message(order.tg, renew_done_text(order, outcome), what=f"续期完成 {log_safe(no)}")
     await group_notice.announce_renew(order.tg, order.days, outcome.ex_new, out_trade_no=order.out_trade_no)
     return service.FULFILL_DONE
@@ -182,7 +184,8 @@ def whitelist_done_text(order: PayOrder) -> str:
 
 async def fulfill_whitelist(order: PayOrder) -> str:
     no = order.out_trade_no
-    result, lv_before = await asyncio.to_thread(_whitelist_tx, no)
+    async with get_user_lock(order.tg):
+        result, lv_before = await asyncio.to_thread(_whitelist_tx, no)
     if result == "already":
         return service.FULFILL_ALREADY
     if result == "skipped":

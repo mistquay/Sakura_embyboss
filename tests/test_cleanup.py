@@ -11,7 +11,7 @@ from sqlalchemy import event
 import bot
 from bot.sql_helper import Session, engine, sql_emby2, sql_xserver as xs
 from bot.sql_helper.sql_partition import PartitionGrant
-from conftest import ROOT, add_user, run
+from conftest import ROOT, add_user, get_user, run
 
 
 @pytest.fixture
@@ -212,3 +212,50 @@ def test_expiry_quota_write_failure_keeps_local_account_for_retry(jobs):
     assert xs.xacc_get("s", 10) is not None
     assert xs.xquota_get("s").used_open == 1
     bot.bot.send_message.assert_not_awaited()
+
+
+@pytest.fixture
+def expiry(jobs, monkeypatch):
+    monkeypatch.setattr(bot.config, "freeze_days", 7, raising=False)
+    monkeypatch.setattr(bot._open, "exchange", False, raising=False)
+    monkeypatch.setattr(bot._open, "tem", 2)
+    return jobs.load("scheduler/check_ex")
+
+
+@pytest.mark.parametrize("lv,us", [("b", 0), ("b", 30), ("c", 0), ("c", 30)])
+def test_expiry_rechecks_renewal_and_whitelist(expiry, jobs, lv, us):
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    old = datetime.now() - timedelta(days=10 if lv == "c" else 1)
+    future = (datetime.now() + timedelta(days=90)).replace(microsecond=0)
+    for tg in (10, 11):
+        add_user(tg, f"m{tg}", lv, old, us)
+
+    async def change_other(tg, text):
+        other = 11 if tg == 10 else 10
+        if bot.bot.send_message.await_count == 1:
+            assert sql_update_emby(Emby.tg == other, ex=future, lv="a")
+        return AsyncMock()
+
+    bot.bot.send_message.side_effect = change_other
+    run(expiry.check_expired())
+    other = 11 if bot.bot.send_message.await_args_list[0].args[0] == 10 else 10
+    saved = get_user(other)
+    assert (saved.lv, saved.embyid, saved.ex, saved.us) == ("a", f"m{other}", future, us)
+    assert bot.bot.send_message.await_count == 1
+
+
+def test_expiry_telegram_retry_failure_does_not_stop_batch(expiry, jobs):
+    for tg in (10, 11):
+        add_user(tg, f"m{tg}", "b", datetime.now() - timedelta(days=1), 30)
+    expiry.sleep = AsyncMock()
+    bot.bot.send_message.side_effect = [expiry.FloodWait(1), RuntimeError("offline"), AsyncMock()]
+    run(expiry.check_expired())
+    assert get_user(10).us == get_user(11).us == 0
+
+
+def test_expiry_local_write_failure_never_releases_slot(expiry, jobs, monkeypatch):
+    add_user(10, "m10", "c", datetime.now() - timedelta(days=10))
+    monkeypatch.setattr(expiry, "sql_update_emby", lambda *args, **kwargs: False)
+    run(expiry.check_expired())
+    assert bot._open.tem == 2
+    assert "执行清除任务" not in bot.bot.send_message.await_args.args[1]
