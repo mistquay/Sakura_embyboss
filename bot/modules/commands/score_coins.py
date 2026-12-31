@@ -12,7 +12,7 @@ from pyrogram.errors import BadRequest
 from bot import bot, prefixes, LOGGER, sakura_b
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import sendMessage, deleteMessage
-from bot.sql_helper.sql_emby import sql_get_emby, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby_by_tg, sql_update_emby, Emby
 from bot.func_helper.fix_bottons import group_f
 
 
@@ -44,7 +44,7 @@ async def score_user(_, msg):
         return await sendMessage(msg,
                                  "🔔 **使用格式：**[命令符]score [id] [加减分数]\n\n或回复某人[命令符]score [+/-分数] 请确认对象正确",
                                  timer=60)
-    e = sql_get_emby(tg=uid)
+    e = sql_get_emby_by_tg(uid)
     if not e:
         return await sendMessage(msg, f"数据库中没有[ta](tg://user?id={uid}) 。请先私聊我", buttons=group_f)
 
@@ -72,7 +72,7 @@ async def coins_user(_, msg):
                                  "🔔 **使用格式：**[命令符]coins [id] [+/-币]\n\n或回复某人[命令符]coins [+/-币] 请确认对象正确",
                                  timer=60)
 
-    e = sql_get_emby(tg=uid)
+    e = sql_get_emby_by_tg(uid)
     if not e:
         return await sendMessage(msg, f"数据库中没有[ta](tg://user?id={uid}) 。请先私聊我", buttons=group_f)
 

@@ -9,7 +9,7 @@ from bot.func_helper.emby import emby
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.fix_bottons import uinfo_ikb, uinfo_delete_confirm_ikb, close_it_ikb
 from bot.func_helper.msg_utils import sendMessage, editMessage, sendPhoto, callAnswer
-from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_embyid, sql_update_emby, Emby
+from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_embyid, sql_get_emby_by_tg, sql_update_emby, Emby
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_delete_emby2, sql_add_emby2, sql_update_emby2
 from bot.sql_helper.sql_emby2 import Emby2
 
@@ -110,12 +110,12 @@ async def uun_info(_, msg, name = None):
         return await asyncio.gather(msg.delete(), sendMessage(msg, "⭕ 用法：/uinfo + emby用户名或tgid 或回复用户消息"))
     else:
         text = ''
-        e = sql_get_emby(user_id)
+        if msg.reply_to_message is not None:
+            e = sql_get_emby_by_tg(user_id)
+        else:
+            e = sql_get_emby(user_id) or sql_get_emby2(user_id)
         if not e:
-            e2 = sql_get_emby2(user_id)
-            if not e2:
-                return await sendMessage(msg, f'数据库中未查询到 {user_id}，请手动确认')
-            e = e2
+            return await sendMessage(msg, f'数据库中未查询到 {user_id}，请手动确认')
     try:
         a = f'**· 🆔 查询 TG** | {e.tg}\n'
     except AttributeError:
@@ -275,6 +275,7 @@ async def uinfo_delete_cancel_cb(_, call):
 @bot.on_callback_query(filters.regex('userip') & admins_on_filter)
 @bot.on_message(filters.command('userip', prefixes) & admins_on_filter)
 async def user_cha_ip(_, msg, name = None):
+    is_reply = False
     if isinstance(msg, CallbackQuery):
         user_id = msg.data.split('-', 1)[1]
         msg = msg.message
@@ -289,12 +290,14 @@ async def user_cha_ip(_, msg, name = None):
                 user_id = None
         else:
             user_id = msg.reply_to_message.from_user.id
+            is_reply = True
     if not user_id:
         return await sendMessage(msg, "⭕ 用法：/userip + emby用户名或tgid 或回复用户消息")
 
-    e = sql_get_emby(user_id)
-    if not e:
-        e = sql_get_emby2(user_id)
+    if is_reply:
+        e = sql_get_emby_by_tg(user_id)
+    else:
+        e = sql_get_emby(user_id) or sql_get_emby2(user_id)
     if not e:
         return await sendMessage(msg, f"数据库中未查询到 {user_id}，请手动确认")
 

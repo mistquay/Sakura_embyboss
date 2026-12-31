@@ -13,7 +13,7 @@ from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import sendMessage, deleteMessage
 from bot.schemas import Yulv
 from bot.scheduler.bot_commands import BotCommands
-from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby
+from bot.sql_helper.sql_emby import sql_update_emby, Emby, sql_get_emby, sql_get_emby_by_tg
 from bot.sql_helper.sql_emby2 import sql_get_emby2, sql_update_emby2, Emby2
 
 
@@ -102,7 +102,7 @@ async def pro_user(_, msg):
         LOGGER.info(f"【admin】：{msg.from_user.id} 新增 白名单（用户名） {username}")
     else:
         # 通过tgid查询
-        e = sql_get_emby(tg=uid)
+        e = sql_get_emby_by_tg(uid)
         if e is None or e.embyid is None:
             return await sendMessage(msg, f'[ta](tg://user?id={uid}) 还没有emby账户无法操作！请先注册')
         if sql_update_emby(Emby.tg == uid, lv='a'):

@@ -1,3 +1,5 @@
+import hashlib
+
 from cacheout import Cache
 from pyrogram.types import InlineKeyboardMarkup
 from pyrogram.helpers import ikb, array_chunk
@@ -421,8 +423,14 @@ register_code_ikb = ikb([[('🎟️ 注册', 'create'), ('⭕ 取消', 'closeit'
 dp_g_ikb = ikb([[("🈺 ╰(￣ω￣ｏ)", "t.me/Aaaaa_su", "url")]])
 
 
-async def cr_kk_ikb(uid, first, exact=False):
-    """exact=True：用户 /myinfo 看自己，只按 TG 主键查；管理员 /kk 保持原查法。"""
+def kk_target(uid, embyid):
+    # 限制按钮长度，标记展示时的绑定。权限仍由处理函数检查。
+    tag = hashlib.blake2s(str(embyid).encode(), digest_size=10).hexdigest()
+    return f"{uid}-{tag}"
+
+
+async def cr_kk_ikb(uid, first, exact=True):
+    """面板展示与后续按钮都按 TG 主键匹配。"""
     text = ''
     text1 = ''
     keyboard = []
@@ -433,7 +441,9 @@ async def cr_kk_ikb(uid, first, exact=False):
         name, lv, ex, iv, embyid, pwd2 = data
         if name != '无账户信息':
             ban = "🌟 解除禁用" if lv == "**已禁用**" else '💢 禁用账户'
-            keyboard = [[ban, f'user_ban-{uid}'], ['⚠️ 删除账户', f'closeemby-{uid}']]
+            target = kk_target(uid, embyid)
+            action = 'enable' if lv == "**已禁用**" else 'disable'
+            keyboard = [[ban, f'user_ban-{target}-{action}'], ['⚠️ 删除账户', f'closeemby-{target}']]
             if len(extra_emby_libs) > 0:
                 success, rep = await emby.user(emby_id=embyid)
                 if success:
@@ -449,23 +459,23 @@ async def cr_kk_ikb(uid, first, exact=False):
                         # 判断额外媒体库是否显示
                         if enable_all_folders is True:
                             # 如果启用所有文件夹，额外媒体库是显示的,显示关闭按钮
-                            libs, embyextralib = ['关闭', f'embyextralib_block-{uid}']
+                            libs, embyextralib = ['关闭', f'embyextralib_block-{target}']
                         elif extra_folder_ids and len(extra_folder_ids) > 0:
                             # 检查额外媒体库的文件夹ID是否都在启用列表中
                             if all(folder_id in current_enabled_folders for folder_id in extra_folder_ids):
                                 # 额外媒体库已启用，显示关闭按钮
-                                libs, embyextralib = ['关闭', f'embyextralib_block-{uid}']
+                                libs, embyextralib = ['关闭', f'embyextralib_block-{target}']
                             else:
                                 # 额外媒体库未启用，显示开启按钮
-                                libs, embyextralib = ['开启', f'embyextralib_unblock-{uid}']
+                                libs, embyextralib = ['开启', f'embyextralib_unblock-{target}']
                         else:
                             # 如果无法获取额外媒体库的文件夹ID，默认显示为未启用状态
-                            libs, embyextralib = ['关闭', f'embyextralib_block-{uid}']
+                            libs, embyextralib = ['关闭', f'embyextralib_block-{target}']
                         keyboard.append([f'{libs} 额外媒体库', embyextralib])
                     except Exception as e:
                         # 如果获取策略信息失败，默认显示为未启用状态
                         LOGGER.error(f"获取额外媒体库状态失败: {str(e)}")
-                        keyboard.append([f'关闭额外媒体库', f'embyextralib_block-{uid}'])
+                        keyboard.append([f'关闭额外媒体库', f'embyextralib_block-{target}'])
             try:
                 rst = await emby.emby_cust_commit(emby_id=embyid, days=30)
                 last_time = rst[0][0]

@@ -1,0 +1,109 @@
+"""管理命令使用回复对象，旧面板只操作展示时的账号。"""
+import asyncio
+import importlib.util
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+import bot
+from bot.sql_helper import sql_emby2
+from bot.sql_helper.sql_emby import Emby, sql_update_emby
+from conftest import ROOT, add_user, get_user, run
+from test_callback_ids import env, UUID, OTHER_UUID, USER, OTHER, OWNER
+
+
+@pytest.fixture
+def panel(env, monkeypatch):
+    def load(name):
+        spec = importlib.util.spec_from_file_location(name, ROOT / "bot/modules" / (name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.tem_deluser = Mock()
+        module.editMessage = module.deleteMessage = module.sendMessage = AsyncMock()
+        return module
+
+    kk, rm = load("panel/kk"), load("commands/rmemby")
+    monkeypatch.setattr(bot.bot, "get_chat", AsyncMock(return_value=NS(first_name="test")), raising=False)
+    monkeypatch.setattr(bot.bot, "send_message", AsyncMock(), raising=False)
+    env.emby.emby_cust_commit = AsyncMock(return_value=[])
+    env.emby.emby_change_policy = AsyncMock(return_value=True)
+    env.emby.user = AsyncMock(return_value=(True, {"Policy": {"EnableAllFolders": True}}))
+    add_user(OTHER, OTHER_UUID, "b")
+    add_user(USER, UUID, "b")
+    return NS(kk=kk, rm=rm, env=env, media=env.emby, owner=NS(id=OWNER, first_name="test"), load=load)
+
+
+def button(panel, prefix):
+    _, keyboard = run(panel.env.fb.cr_kk_ikb(USER, "test"))
+    data = next(b.callback_data for row in keyboard.inline_keyboard for b in row if b.callback_data.startswith(prefix))
+    assert len(data.encode()) <= 64
+    return NS(from_user=panel.owner, answer=AsyncMock(), data=data)
+
+
+def test_remove_reply_uses_telegram_id_only(panel):
+    assert sql_update_emby(Emby.tg == OTHER, name=str(USER))
+    msg = NS(reply=AsyncMock(), sender_chat=None, from_user=panel.owner,
+             reply_to_message=NS(from_user=NS(id=USER)))
+    run(panel.rm.rmemby_user(None, msg))
+    assert panel.media.deleted == [UUID]
+    assert get_user(OTHER).embyid == OTHER_UUID
+    panel.rm.tem_deluser.assert_called_once()
+
+
+@pytest.mark.parametrize("action,column", [("coins_user", "iv"), ("score_user", "us")])
+def test_balance_adjustment_reads_the_reply_targets_own_balance(panel, action, column):
+    mod = panel.load("commands/score_coins")
+    assert sql_update_emby(Emby.tg == OTHER, name=str(USER), iv=100, us=100)
+    msg = NS(delete=AsyncMock(), command=["adjust", "5"], sender_chat=None, from_user=panel.owner,
+             reply_to_message=NS(from_user=NS(id=USER, first_name="test")))
+    run(getattr(mod, action)(None, msg))
+    assert getattr(get_user(USER), column) == 5
+
+
+def test_only_remove_record_reply_does_not_touch_unbound_account(panel):
+    from datetime import datetime
+    sql_emby2.sql_add_emby2("separate", str(USER), datetime.now(), datetime.now())
+    msg = NS(sender_chat=None, from_user=panel.owner, reply_to_message=NS(from_user=NS(id=USER)))
+    run(panel.rm.only_rm_record(None, msg))
+    assert get_user(USER) is None
+    assert sql_emby2.sql_get_emby2("separate")
+
+
+def test_info_reply_uses_telegram_id_only(panel):
+    assert sql_update_emby(Emby.tg == OTHER, name=str(USER))
+    panel.env.cr.sendPhoto = AsyncMock()
+    msg = NS(delete=AsyncMock(), reply_to_message=NS(from_user=NS(id=USER)))
+    run(panel.env.cr.uun_info(None, msg))
+    assert get_user(USER).name in panel.env.cr.sendPhoto.await_args.kwargs["caption"]
+
+
+@pytest.mark.parametrize("action", ["closeemby", "user_ban", "embyextralib_block"])
+def test_kk_panel_rejects_replaced_binding(panel, action):
+    panel.env.fb.extra_emby_libs = ["lib"]
+    call = button(panel, action)
+    assert sql_update_emby(Emby.tg == USER, embyid=OTHER_UUID)
+    handler = {"closeemby": panel.kk.close_emby, "user_ban": panel.kk.kk_user_ban,
+               "embyextralib_block": panel.kk.user_embyextralib_block}[action]
+    run(handler(None, call))
+    panel.media.emby_change_policy.assert_not_awaited()
+    assert not panel.media.deleted and not panel.media.hidden
+
+
+def test_repeat_ban_click_never_toggles_back(panel):
+    call = button(panel, "user_ban")
+
+    async def both():
+        await asyncio.gather(panel.kk.kk_user_ban(None, call), panel.kk.kk_user_ban(None, call))
+
+    run(both())
+    assert get_user(USER).lv == "c"
+    panel.media.emby_change_policy.assert_awaited_once_with(emby_id=UUID, disable=True)
+
+
+def test_kk_failed_database_cleanup_does_not_release_slot(panel):
+    call = button(panel, "closeemby")
+    panel.kk.sql_update_emby = Mock(return_value=False)
+    run(panel.kk.close_emby(None, call))
+    assert panel.media.deleted == [UUID]
+    panel.kk.tem_deluser.assert_not_called()
