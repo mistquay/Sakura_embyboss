@@ -277,3 +277,15 @@ def test_frozen_auto_renew_preserves_concurrent_credit(expiry, jobs, monkeypatch
     run(expiry.check_expired())
     row = get_user(10)
     assert row.lv == "b" and getattr(row, balance) == 35
+
+
+@pytest.mark.parametrize("lv", ["b", "c"])
+def test_activity_prefers_latest_record_before_taking_action(jobs, activity, lv):
+    add_user(10, "m10", lv)
+    jobs.media.users.return_value = True, [
+        {"Id": "m10", "LastActivityDate": "2001-01-01T00:00:00Z"},
+        {"Id": "m10", "LastActivityDate": datetime.now().astimezone().isoformat()}]
+    run(activity.check_low_activity())
+    jobs.media.emby_change_policy.assert_not_awaited()
+    jobs.media.emby_del.assert_not_awaited()
+    assert get_user(10).lv == lv

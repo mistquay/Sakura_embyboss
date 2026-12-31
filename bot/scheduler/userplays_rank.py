@@ -107,21 +107,27 @@ class Uplaysinfo:
     async def check_low_activity():
         now = datetime.now(timezone(timedelta(hours=8)))
         success, users = await emby.users()
-        if not success:
+        if not success or not isinstance(users, list):
             return await bot.send_message(chat_id=group[0], text='⭕ 调用emby api失败')
         from bot import config
         activity_check_days = config.activity_check_days
         msg = f'正在执行**{activity_check_days}天活跃检测**...\n'
-        seen = set()
+        # 分页重叠时同一 ID 可能同时出现新旧记录。先合并，再执行不可逆的清理。
+        latest = {}
         for user in users:
             eid = user.get("Id") if isinstance(user, dict) else None
-            if not isinstance(eid, str) or not eid or eid in seen:
+            if not isinstance(eid, str) or not eid:
                 continue
-            seen.add(eid)
             try:
                 ac_date = convert_to_beijing_time(user.get("LastActivityDate"))
             except (TypeError, ValueError, OverflowError):
                 LOGGER.warning("【活跃检测】缺少有效的 LastActivityDate，跳过")
+                latest[eid] = None
+                continue
+            if eid not in latest or (latest[eid] is not None and ac_date > latest[eid]):
+                latest[eid] = ac_date
+        for eid, ac_date in latest.items():
+            if ac_date is None:
                 continue
             candidate = sql_get_emby_by_embyid(eid)
             if candidate is None or candidate.lv not in ('b', 'c'):
