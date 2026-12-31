@@ -6,8 +6,8 @@ RUN apk add --no-cache --virtual .build-deps gcc musl-dev openssl-dev coreutils
 COPY requirements.txt .
 # 安装 Python 包
 RUN pip install --no-cache-dir -r requirements.txt
-# 删除编译后的字节码文件
-RUN find . -type f -name "*.pyc" -delete
+# 构建阶段的默认目录是 /，只清理后续会复制的依赖，避免遍历 /proc 和 /sys。
+RUN find /usr/local/lib/python3.10/site-packages -type f -name "*.pyc" -delete
 # 清理构建依赖
 RUN apk del --purge .build-deps
 # 清理临时文件
