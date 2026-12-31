@@ -23,6 +23,7 @@ from pyrogram.types import CallbackQuery
 from pyrogram.helpers import ikb
 
 from bot import bot, prefixes, sakura_b, config, ranks, LOGGER, save_config
+from bot.func_helper.code_format import format_code
 from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.filters import admins_on_filter
 from bot.func_helper.msg_utils import (callAnswer, editMessage, sendMessage,
@@ -442,8 +443,8 @@ async def xs_toggle_reopen(_, call):
 # ---------------- 开注册码 ----------------
 
 async def _emit_codes(msg, sid: str, count: int, days: int, kind: str):
-    mark = '-XREG_' if kind == 'reg' else '-XRNV_'
-    codes = [f'{ranks.logo}-{sid}{mark}{await pwd_create(10)}' for _ in range(count)]
+    mark = 'XREG' if kind == 'reg' else 'XRNV'
+    codes = [format_code(ranks.logo, mark, await pwd_create(10), sid) for _ in range(count)]
     if not xcode_add(codes, sid, msg.from_user.id, days, kind):
         return await msg.reply('❌ 注册码写入数据库失败，请重试')
     xc = _xc_of(sid)

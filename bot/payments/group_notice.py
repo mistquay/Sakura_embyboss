@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
 from bot import LOGGER
+from bot.func_helper.code_format import format_code
 from bot.payments import service
 
 NAME_TIMEOUT_SECONDS = 5
@@ -104,17 +105,17 @@ def _code_days(days: Optional[int]) -> int:
 
 def register_code(logo: str, days: Optional[int]) -> str:
     """打码后的注册码，格式同 utils.cr_link_one：{logo}-{天数}-Register_{10 位随机}。"""
-    return mask_code(f"{logo}-{_code_days(days)}-Register_{_rand()}")
+    return mask_code(format_code(logo, "Register", _rand(), _code_days(days)))
 
 
 def renew_code(logo: str, days: Optional[int]) -> str:
     """打码后的续期码，格式同 utils.rn_link_one：{logo}-{天数}-Renew_{10 位随机}。"""
-    return mask_code(f"{logo}-{_code_days(days)}-Renew_{_rand()}")
+    return mask_code(format_code(logo, "Renew", _rand(), _code_days(days)))
 
 
 def xs_code(logo: str, server_id: str, renew: bool) -> str:
     """打码后的体验服码，格式同 xserver_admin._emit_codes：{logo}-{体验服编号}-XREG_ / -XRNV_{10 位随机}。"""
-    return mask_code(f"{logo}-{server_id}{'-XRNV_' if renew else '-XREG_'}{_rand()}")
+    return mask_code(format_code(logo, "XRNV" if renew else "XREG", _rand(), server_id))
 
 
 # ---------- 文案（注册 / 续期 / 体验服与原兑换码的群提示逐字一致；白名单单独设计） ----------

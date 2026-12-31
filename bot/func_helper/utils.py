@@ -3,6 +3,7 @@ import re
 import pytz
 
 from bot import bot, _open, save_config, owners, admins, bot_name, ranks, schedall, group, config, LOGGER
+from bot.func_helper.code_format import format_code
 from bot.sql_helper.sql_code import sql_add_code
 from bot.sql_helper.sql_emby import sql_get_emby, sql_get_emby_by_tg, sql_get_account_exact
 from cacheout import Cache
@@ -123,7 +124,7 @@ async def cr_link_one(tg: int, times, count, days: int, method: str, *, cost=Non
     if method == 'code':
         while i <= count:
             p = await pwd_create(10)
-            uid = f'{ranks.logo}-{times}-Register_{p}'
+            uid = format_code(ranks.logo, "Register", p, times)
             code_list.append(uid)
             link = f'`{uid}`\n'
             links += link
@@ -131,7 +132,7 @@ async def cr_link_one(tg: int, times, count, days: int, method: str, *, cost=Non
     elif method == 'link':
         while i <= count:
             p = await pwd_create(10)
-            uid = f'{ranks.logo}-{times}-Register_{p}'
+            uid = format_code(ranks.logo, "Register", p, times)
             code_list.append(uid)
             link = f't.me/{bot_name}?start={uid}\n'
             links += link
@@ -158,7 +159,7 @@ async def rn_link_one(tg: int, times, count, days: int, method: str):
     if method == 'code':
         while i <= count:
             p = await pwd_create(10)
-            uid = f'{ranks.logo}-{times}-Renew_{p}'
+            uid = format_code(ranks.logo, "Renew", p, times)
             code_list.append(uid)
             link = f'`{uid}`\n'
             links += link
@@ -166,7 +167,7 @@ async def rn_link_one(tg: int, times, count, days: int, method: str):
     elif method == 'link':
         while i <= count:
             p = await pwd_create(10)
-            uid = f'{ranks.logo}-{times}-Renew_{p}'
+            uid = format_code(ranks.logo, "Renew", p, times)
             code_list.append(uid)
             link = f't.me/{bot_name}?start={uid}\n'
             links += link
@@ -190,14 +191,14 @@ async def wl_link_one(tg: int, count: int, method: str):
     if method == 'code':
         while i <= count:
             p = await pwd_create(10)
-            uid = f'{ranks.logo}-Whitelist_{p}'
+            uid = format_code(ranks.logo, "Whitelist", p)
             code_list.append(uid)
             links += f'`{uid}`\n'
             i += 1
     elif method == 'link':
         while i <= count:
             p = await pwd_create(10)
-            uid = f'{ranks.logo}-Whitelist_{p}'
+            uid = format_code(ranks.logo, "Whitelist", p)
             code_list.append(uid)
             links += f't.me/{bot_name}?start={uid}\n'
             i += 1

@@ -768,10 +768,28 @@ class CodeTests(unittest.TestCase):
         self.assertIn("体验服 开号资格码 · 50 张 × 7 天", replies[0])
         rows, total = sx.xcode_list("test", "reg", False, 0, 50)
         self.assertEqual(total, 50)
+        self.assertTrue(all(len(row.code) <= sx.XserverCode.code.type.length for row in rows))
         code_lines = [line for reply in replies for line in reply.splitlines()
                       if "-XREG_" in line]
         self.assertEqual(set(code_lines), {f"`{row.code}`" for row in rows})
         self.assertTrue(all(len(reply) <= 1800 for reply in replies))
+
+    def test_long_server_id_keeps_full_binding_and_random_suffix(self):
+        xc = setup_server()
+        xc.id = "s" * 50
+        original_ranks = xa.ranks
+        xa.ranks = types.SimpleNamespace(logo="SAKURA")
+        try:
+            run(xa._emit_codes(FakeMsg(1), xc.id, 1, 7, "renew"))
+        finally:
+            xa.ranks = original_ranks
+        rows, total = sx.xcode_list(xc.id, "renew", False, 0, 1)
+        self.assertEqual(total, 1)
+        code = rows[0].code
+        self.assertEqual(len(code), 50)
+        self.assertRegex(code, r"^S-s+-XRNV_[a-zA-Z0-9]{10}$")
+        self.assertEqual(sx.xcode_redeem(code, 444)[1:3], (xc.id, 7))
+        self.assertEqual(sx.xacc_get(xc.id, 444).us, 7)
 
     def test_is_xserver_code(self):
         self.assertTrue(xcode.is_xserver_code("T-test-XREG_abc"))

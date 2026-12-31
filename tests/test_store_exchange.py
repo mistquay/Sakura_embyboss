@@ -13,6 +13,31 @@ from conftest import add_user, get_user, run
 from test_callback_ids import env
 
 
+@pytest.mark.parametrize("method", ["code", "link"])
+@pytest.mark.parametrize("kind", ["Register", "Renew", "Whitelist"])
+def test_long_logo_code_fits_mysql_and_matches_notice(env, monkeypatch, method, kind):
+    from bot.payments import group_notice
+
+    logo = "花" * 35
+    monkeypatch.setattr(env.mp.ranks, "logo", logo)
+    if kind == "Whitelist":
+        result = run(env.ap.wl_link_one(10, 1, method))
+    else:
+        issue = env.ap.cr_link_one if kind == "Register" else env.ap.rn_link_one
+        result = run(issue(10, 30, 1, 30, method))
+    assert result
+    code = result.strip().split("?start=")[-1].strip("`")
+    assert len(code) == Code.code.type.length
+    prefix, random_part = code.rsplit("_", 1)
+    assert prefix.endswith("-" + kind) and len(random_part) == 10
+    assert logo.startswith(code.split("-")[0])
+    with Session() as session:
+        assert session.get(Code, code).us == (0 if kind == "Whitelist" else 30)
+    if kind != "Whitelist":
+        notice = group_notice.register_code if kind == "Register" else group_notice.renew_code
+        assert notice(logo, 30).startswith(prefix + "_")
+
+
 @pytest.fixture
 def store(env, monkeypatch):
     mp = env.mp
