@@ -11,7 +11,19 @@ from sqlalchemy import or_
 from bot import bot, prefixes, bot_photo, LOGGER, sakura_b
 from bot.func_helper.msg_utils import sendMessage, deleteMessage, ask_return
 from bot.func_helper.filters import admins_on_filter
-from bot.sql_helper.sql_emby import get_all_emby, Emby, sql_update_embys, sql_clear_emby_iv, emby_has_account
+from bot.sql_helper.sql_emby import (get_all_emby, Emby, sql_update_embys, sql_clear_emby_iv,
+                                     emby_has_account, sql_adjust_batch)
+
+
+async def _notify_adjustment(tg, text):
+    try:
+        try:
+            await bot.send_message(tg, text)
+        except FloodWait as exc:
+            await asyncio.sleep(exc.value * 1.2)
+            await bot.send_message(tg, text)
+    except Exception as exc:
+        LOGGER.warning(f"批量调整已入账，通知失败 tg={tg}: {type(exc).__name__}")
 
 
 @bot.on_message(filters.command('renewall', prefixes) & admins_on_filter)
@@ -20,40 +32,29 @@ async def renew_all(_, msg):
     # send_chat
     try:
         a = float(msg.command[1])
-    except (IndexError, ValueError):
+        delta = timedelta(days=a)
+    except (IndexError, ValueError, OverflowError):
         return await sendMessage(msg,
                                  "🔔 **使用格式：**/renewall [+/-天数]\n\n  给所有未封禁emby [+/-天数]", timer=60)
 
     send = await bot.send_photo(msg.chat.id, photo=bot_photo, caption="⚡【派送任务】\n  **正在开启派送中...请稍后**")
-    rst = get_all_emby(Emby.lv == 'b')
-    if rst is None:
-        LOGGER.info(
-            f"【派送任务】 -{msg.from_user.first_name}({msg.from_user.id}) 没有检测到任何emby账户，结束")
-        return await send.edit("⚡【派送任务】\n\n结束，没有一个有号的")
-
-    b = 0
-    ls = []
     start = time.perf_counter()
-    for i in rst:
-        if i.ex is None:
-            continue
-        b += 1
-        ex_new = i.ex + timedelta(days=a)
-        ls.append([i.tg, ex_new])
-    if sql_update_embys(some_list=ls, method='ex'):
+    ls = await asyncio.to_thread(sql_adjust_batch, 'b', Emby.ex, delta)
+    if ls is not None:
+        b = len(ls)
         end = time.perf_counter()
         times = end - start
         await send.edit(
             f"⚡【派送任务】\n  批量派出 {a} 天 * {b} ，耗时：{times:.3f}s\n 时间已到账，正在向每个拥有emby的用户私发消息，短时间内请不要重复使用")
         LOGGER.info(
             f"【派送任务】 - {msg.from_user.first_name}({msg.from_user.id}) 派出 {a} 天 * {b} 更改用时{times:.3f} s")
-        for l in ls:
-            await bot.send_message(l[0], f"🎯 管理员 {msg.from_user.first_name} 调节了您的账户 到期时间：{a}天"
-                                         f'\n📅 实时到期：{l[1].strftime("%Y-%m-%d %H:%M:%S")}')
+        for tg, ex in ls:
+            await _notify_adjustment(tg, f"🎯 管理员 {msg.from_user.first_name} 调节了您的账户 到期时间：{a}天"
+                                         f'\n📅 实时到期：{ex.strftime("%Y-%m-%d %H:%M:%S")}')
         LOGGER.info(
             f"【派送任务】 - {msg.from_user.first_name}({msg.from_user.id}) 派出 {a} 天 * {b}，消息私发完成")
     else:
-        await msg.reply("数据库操作出错，请检查重试")
+        await msg.reply("批量调整结果未确认，请先核对到期时间再操作。")
 
 
 # coinsall 全部人加硬币
@@ -73,20 +74,10 @@ async def coins_all(_, msg):
                                  f"🔔 **使用格式：**/coinsall [+/-数量] [等级] [发送消息]\n\n给指定等级的用户 [+/- {sakura_b}]\n示例： `/coinsall 100 b` 给所有b级用户加100{sakura_b}\n示例： `/coinsall 100 b true` 给所有b级用户加100{sakura_b}并私发消息\n等级说明:\na- 白名单账户\nb- 正常账户\nc- 已封禁账户\n发送消息参数：true 表示发送私信，默认不发送\n", timer=60)
     send = await bot.send_photo(msg.chat.id, photo=bot_photo,
                                 caption=f"⚡【{sakura_b}任务】\n  **正在开启派送{sakura_b}中...请稍后**")
-    rst = get_all_emby(Emby.lv == lv)
-    if rst is None:
-        LOGGER.info(
-            f"【{sakura_b}任务】 -{msg.from_user.first_name}({msg.from_user.id}) 没有检测到任何emby账户，结束")
-        return await send.edit("⚡【派送任务】\n\n结束，没有一个有号的")
-
-    b = 0
-    ls = []
     start = time.perf_counter()
-    for i in rst:
-        b += 1
-        iv_new = i.iv + coin
-        ls.append([i.tg, iv_new])
-    if sql_update_embys(some_list=ls, method='iv'):
+    ls = await asyncio.to_thread(sql_adjust_batch, lv, Emby.iv, coin)
+    if ls is not None:
+        b = len(ls)
         end = time.perf_counter()
         times = end - start
         sign_name = f'{msg.sender_chat.title}' if msg.sender_chat else f'{msg.from_user.first_name}'
@@ -101,22 +92,13 @@ async def coins_all(_, msg):
         
         # 根据参数决定是否发送私信
         if send_msg:
-            for l in ls:
-                try:
-                    await bot.send_message(l[0], f"🎯 管理员 {sign_name} 调节了您的账户{sakura_b} {coin}"
-                                             f'\n📅 实时数量：{l[1]}')
-                except FloodWait as f:
-                    LOGGER.warning(str(f))
-                    await asyncio.sleep(f.value * 1.2)
-                    await bot.send_message(l[0], f"🎯 管理员 {sign_name} 调节了您的账户{sakura_b} {coin}"
-                                             f'\n📅 实时数量：{l[1]}')
-                except Exception as e:
-                    LOGGER.error(f"派送{sakura_b}任务失败：{l[0]} {e}")
-                    continue
+            for tg, balance in ls:
+                await _notify_adjustment(tg, f"🎯 管理员 {sign_name} 调节了您的账户{sakura_b} {coin}"
+                                             f'\n📅 实时数量：{balance}')
             LOGGER.info(
                 f"【派送{sakura_b}任务】 - {sign_name}({msg.from_user.id}) 派出 {coin} {sakura_b} * {b}，消息私发完成")
     else:
-        await msg.reply("数据库操作出错，请检查重试")
+        await msg.reply("批量调整结果未确认，请先核对余额再操作。")
 
 # coinsclear 清除用户币币
 @bot.on_message(filters.command('coinsclear', prefixes) & admins_on_filter)

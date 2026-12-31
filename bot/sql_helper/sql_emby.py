@@ -177,6 +177,39 @@ def sql_delete_emby(tg=None, embyid=None, name=None):
             return False
 
 
+def sql_adjust_balance(tg, column, delta, minimum, maximum):
+    """在同一事务锁定并检查最终数值，避免用旧余额覆盖新入账。"""
+    try:
+        with Session.begin() as session:
+            user = session.get(Emby, tg, with_for_update=True)
+            if user is None:
+                return "missing", None
+            value = (getattr(user, column.key) or 0) + delta
+            if not minimum <= value <= maximum:
+                return "overflow", None
+            setattr(user, column.key, value)
+        return "ok", value
+    except Exception as exc:
+        LOGGER.error(f"调整 {column.key} 失败：{type(exc).__name__}")
+        return "error", None
+
+
+def sql_adjust_batch(level, column, delta):
+    """按锁定后的实际余额或到期时间调整，返回已提交的通知清单。"""
+    try:
+        with Session.begin() as session:
+            rows = (session.query(Emby.tg, column)
+                    .filter(Emby.lv == level, column.isnot(None))
+                    .order_by(Emby.tg).with_for_update().all())
+            changes = [(tg, value + delta) for tg, value in rows]
+            if changes:
+                session.bulk_update_mappings(Emby, [{"tg": tg, column.key: value} for tg, value in changes])
+        return changes
+    except Exception as exc:
+        LOGGER.error(f"批量调整 {column.key} 失败：{type(exc).__name__}")
+        return None
+
+
 def sql_update_embys(some_list: list, method=None):
     """ 根据list中的tg值批量更新一些值 ，此方法不可更新主键"""
     with Session() as session:
