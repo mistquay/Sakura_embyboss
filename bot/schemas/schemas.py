@@ -1,5 +1,6 @@
 import json
 import os
+from threading import Lock
 from decimal import Decimal, InvalidOperation
 from pydantic import BaseModel, Field, SecretStr, field_serializer, field_validator, model_validator
 from typing import Dict, List, Optional, Union
@@ -7,6 +8,7 @@ from typing import Dict, List, Optional, Union
 from .usdt_chains import DEFAULT_TRADE_TYPES, TRADE_TYPES
 
 # 嵌套式的数据设计，规范数据 config.json
+_config_write_lock = Lock()
 
 MAX_INT_VALUE = 2147483647  # 2^31 - 1
 MIN_INT_VALUE = -2147483648  # -2^31
@@ -548,9 +550,26 @@ class Config(BaseModel):
             return cls(**config)
 
     def save_config(self):
-        with open("config.json", "w", encoding="utf-8") as f:
-            # mode="json"：pay 的 key / merchant_private_key / platform_public_key（SecretStr）按字段序列化器写回明文，其他字段与原 model_dump() 输出一致
-            json.dump(self.model_dump(mode="json"), f, indent=4, ensure_ascii=False)
+        # Compose 单文件挂载不能换 inode。先完整序列化，原内容只在内存里保留到写入完成。
+        def create_if_missing(path, flags):
+            return os.open(path, flags | os.O_CREAT, 0o600)
+
+        with _config_write_lock:
+            data = json.dumps(self.model_dump(mode="json"), indent=4, ensure_ascii=False).encode("utf-8")
+            with open("config.json", "r+b", opener=create_if_missing) as f:
+                previous = f.read()
+                if data == previous:
+                    return
+                try:
+                    f.seek(0)
+                    f.write(data)
+                    f.flush()
+                    f.truncate()
+                except OSError:
+                    f.seek(0)
+                    f.write(previous)
+                    f.truncate()
+                    raise
 
 
 class Yulv(BaseModel):
