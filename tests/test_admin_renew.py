@@ -44,6 +44,17 @@ def test_reply_targets_telegram_id_only(renew):
     assert get_user(10).ex == renew.ex + timedelta(days=7) and get_user(10).lv == "a"
 
 
+def test_explicit_renew_matches_entire_name_not_numeric_prefix(renew):
+    add_user(10, "m10", "b", renew.ex)
+    add_user(11, "m11", "b", renew.ex)
+    assert sql_update_emby(Emby.tg == 11, name="10movie")
+    renew.msg.reply_to_message = None
+    renew.msg.command = ["renew", "10movie", "7"]
+    run(renew.mod.renew_user(None, renew.msg))
+    assert get_user(10).ex == renew.ex
+    assert get_user(11).ex == renew.ex + timedelta(days=7)
+
+
 @pytest.mark.parametrize("failure", ["media", "db", "replaced"])
 def test_failed_adjustment_does_not_claim_success(renew, failure):
     add_user(10, "m10", "b", renew.ex)

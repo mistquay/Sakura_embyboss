@@ -257,15 +257,19 @@ def sql_update_embys(some_list: list, method=None):
                 return False
 
 
-def sql_get_emby(tg, *, raise_on_error=False):
+def sql_get_emby(tg, *, raise_on_error=False, unique=False):
     """
     查询一条emby记录，可以根据tg, embyid或者name来查询
     """
     with Session() as session:
         try:
-            # 使用or_方法来表示或者的逻辑，如果有tg就用tg，如果有embyid就用embyid，如果有name就用name，如果都没有就返回None
-            emby = session.query(Emby).filter(or_(Emby.tg == tg, Emby.name == tg, Emby.embyid == tg)).first()
-            return emby
+            # MySQL 将 BIGINT 和 '10movie' 比较时会命中 10，反过来也一样。
+            key = str(tg)
+            matches = [Emby.name == key, Emby.embyid == key]
+            if key.isdecimal() and len(key) <= 19 and int(key) < 2**63:
+                matches.append(Emby.tg == int(key))
+            rows = session.query(Emby).filter(or_(*matches))
+            return rows.one_or_none() if unique else rows.first()
         except Exception:
             if raise_on_error:
                 raise

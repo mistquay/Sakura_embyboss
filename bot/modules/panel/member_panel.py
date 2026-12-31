@@ -184,7 +184,7 @@ async def change_tg(_, call):
 
         await editMessage(call,
                           f' ✅ 好的，[您](tg://user?id={call.from_user.id})已通过[{current_id}](tg://user?id={current_id})的换绑请求，原TG：`{replace_id}`。')
-        e = sql_get_emby(tg=replace_id)
+        e = sql_get_emby_by_tg(replace_id)
         if not e or not e.embyid: return await bot.send_message(current_id, '⁉️ 出错了，您所换绑账户已不存在。')
 
         # 清空原账号信息但保留tg

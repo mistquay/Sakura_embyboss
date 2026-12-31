@@ -70,6 +70,56 @@ def test_only_remove_record_reply_does_not_touch_unbound_account(panel):
     assert sql_emby2.sql_get_emby2("separate")
 
 
+def test_only_remove_record_explicit_id_keeps_unbound_namesake(panel):
+    from datetime import datetime
+    assert sql_emby2.sql_add_emby2("separate", str(USER), datetime.now(), datetime.now())
+    msg = NS(sender_chat=None, from_user=panel.owner, reply_to_message=None,
+             command=["only_rm_record", str(USER)])
+    run(panel.rm.only_rm_record(None, msg))
+    assert get_user(USER) is None
+    assert sql_emby2.sql_get_emby2("separate")
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_only_remove_record_unbound_requires_confirmed_missing_tg(panel, disconnect, monkeypatch):
+    from datetime import datetime
+    assert sql_emby2.sql_add_emby2("separate", "42", datetime.now(), datetime.now())
+    if disconnect:
+        monkeypatch.setattr(panel.rm, "sql_get_emby_by_tg", Mock(side_effect=ConnectionError()))
+    msg = NS(sender_chat=None, from_user=panel.owner, reply_to_message=None,
+             command=["only_rm_record", "42"])
+    run(panel.rm.only_rm_record(None, msg))
+    assert bool(sql_emby2.sql_get_emby2("separate")) is disconnect
+
+
+@pytest.mark.parametrize("command", ["only_rm_record", "rmemby"])
+def test_numeric_prefix_is_not_a_telegram_id(panel, command):
+    msg = NS(reply=AsyncMock(), sender_chat=None, from_user=panel.owner, reply_to_message=None,
+             command=[command, f"{USER}movie"])
+    action = panel.rm.rmemby_user if command == "rmemby" else panel.rm.only_rm_record
+    run(action(None, msg))
+    assert panel.media.deleted == []
+    assert get_user(USER).embyid == UUID
+
+
+def test_rebind_uses_source_telegram_id_even_with_numeric_namesake(panel):
+    from conftest import add_user
+    assert sql_update_emby(Emby.tg == OTHER, name=str(USER))
+    add_user(42)
+    call = NS(from_user=panel.owner, data=f"changetg_42_{USER}", message=NS(id=123))
+    run(panel.env.mp.change_tg(None, call))
+    assert get_user(42).embyid == UUID
+    assert get_user(OTHER).embyid == OTHER_UUID
+
+
+def test_explicit_delete_does_not_guess_between_id_and_name(panel):
+    assert sql_update_emby(Emby.tg == OTHER, name=str(USER))
+    msg = NS(reply=AsyncMock(), sender_chat=None, from_user=panel.owner, reply_to_message=None,
+             command=["rmemby", str(USER)])
+    run(panel.rm.rmemby_user(None, msg))
+    assert panel.media.deleted == []
+
+
 def test_info_reply_uses_telegram_id_only(panel):
     assert sql_update_emby(Emby.tg == OTHER, name=str(USER))
     panel.env.cr.sendPhoto = AsyncMock()

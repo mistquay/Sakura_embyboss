@@ -33,7 +33,7 @@ async def get_user_input(msg):
             # 回复消息时只有 Telegram 主键有意义，不能匹配同名或无绑定的媒体账号。
             e = sql_get_emby_by_tg(b, raise_on_error=True)
         else:
-            e = sql_get_emby(tg=b, raise_on_error=True)
+            e = sql_get_emby(tg=b, raise_on_error=True, unique=True)
             if e is None:
                 e = sql_get_emby2(name=b, raise_on_error=True)
                 if e:
