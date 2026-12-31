@@ -42,7 +42,7 @@ def jobs(monkeypatch, db):
 @pytest.fixture
 def disconnect():
     def fail_main_read(conn, cursor, statement, *args):
-        if "FROM emby " in statement.replace("\n", " "):
+        if any(part in statement.replace("\n", " ") for part in ("FROM emby ", "JOIN emby ")):
             raise ConnectionError("db offline")
 
     event.listen(engine, "before_cursor_execute", fail_main_read)
@@ -66,6 +66,59 @@ def test_cascade_confirmed_missing_still_deletes(jobs):
     run(jobs.load("scheduler/xserver_ex").check_xserver_expired())
     jobs.media.x_delete.assert_awaited_once_with("ext")
     assert xs.xacc_get("s", 10) is None
+
+
+def test_trial_cascade_skips_healthy_accounts_in_bulk(jobs):
+    from bot.sql_helper.sql_emby import Emby
+    future = datetime.now() + timedelta(days=7)
+    with Session.begin() as session:
+        for tg in range(1, 101):
+            session.add(Emby(tg=tg, embyid=f"m{tg}", lv="b"))
+            session.add(xs.XserverAccount(server_id="s", tg=tg, embyid=f"x{tg}", lv="b", ex=future))
+    statements = []
+
+    def count(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    check = jobs.load("scheduler/xserver_ex")
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        run(check.check_xserver_expired())
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert 1 <= len(statements) <= 3
+    jobs.media.x_delete.assert_not_awaited()
+    jobs.media.emby_change_policy.assert_not_awaited()
+
+
+def test_cascade_rechecks_main_account_after_candidate_scan(jobs):
+    check = jobs.load("scheduler/xserver_ex")
+    assert xs.xacc_add("s", 10, "x10", "trial", None, None, datetime.now() + timedelta(days=2))
+    original = check.xacc_get
+
+    def rebind(*args, **kwargs):
+        add_user(10, "new", "b")
+        return original(*args, **kwargs)
+
+    check.xacc_get = rebind
+    run(check.check_xserver_expired())
+    assert get_user(10).embyid == "new"
+    jobs.media.x_delete.assert_not_awaited()
+
+
+def test_cascade_failed_recheck_cannot_delete_candidate(jobs):
+    check = jobs.load("scheduler/xserver_ex")
+    assert xs.xacc_add("s", 10, "x10", "trial", None, None, datetime.now() + timedelta(days=2))
+
+    def failed_read(tg, *, raise_on_error=False):
+        if raise_on_error:
+            raise ConnectionError()
+        return None
+
+    check.sql_get_emby_by_tg = failed_read
+    run(check.check_xserver_expired())
+    jobs.media.x_delete.assert_not_awaited()
+    assert xs.xacc_get("s", 10).embyid == "x10"
 
 
 @pytest.mark.parametrize("expired", [True, False])

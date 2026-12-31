@@ -336,6 +336,19 @@ def xacc_all(server_id: str = None):
             return []
 
 
+def xacc_cascade_candidates(server_id: str):
+    """只读出主服缺号或需同步封禁的候选。执行操作前仍须加锁复核两边。"""
+    from .sql_emby import Emby
+    with Session() as session:
+        trial = XserverAccount
+        return (session.query(trial.tg, trial.embyid)
+                .outerjoin(Emby, Emby.tg == trial.tg)
+                .filter(trial.server_id == server_id, trial.embyid.isnot(None), trial.embyid != '',
+                        or_(trial.pool.is_(None), trial.pool == '', trial.pool == POOL_MAIN),
+                        or_(Emby.embyid.is_(None), Emby.embyid == '', (Emby.lv == 'c') & (trial.lv == 'b')))
+                .all())
+
+
 def xacc_duplicate_ids(server_id: str):
     """不同体验服可使用同一个 ID，同服重复绑定则不能判断要清理谁。"""
     with Session() as session:

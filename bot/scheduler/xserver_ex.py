@@ -16,7 +16,7 @@ from bot.func_helper.concurrency import get_user_lock
 from bot.func_helper.xserver import (enabled_servers, get_service,
                                      notify_xserver_deleted)
 from bot.sql_helper.sql_emby import sql_get_emby_by_tg
-from bot.sql_helper.sql_xserver import (xacc_all, xacc_get, xacc_release, xacc_expired_rows,
+from bot.sql_helper.sql_xserver import (xacc_cascade_candidates, xacc_get, xacc_release, xacc_expired_rows,
                                         xacc_duplicate_ids, xacc_update, POOL_MAIN)
 
 
@@ -81,12 +81,15 @@ async def _cascade_pass(servers):
         svc = get_service(xc.id)
         if svc is None:
             continue
-        duplicates = xacc_duplicate_ids(xc.id)
-        for a in xacc_all(xc.id):
-            if not a.embyid or a.embyid in duplicates:
-                continue  # 未开号的资格行
-            if (a.pool or POOL_MAIN) != POOL_MAIN:
-                continue  # open 池体验用户与主服无关
+        try:
+            candidates = xacc_cascade_candidates(xc.id)
+            duplicates = xacc_duplicate_ids(xc.id) if candidates else set()
+        except Exception as exc:
+            LOGGER.warning(f'【xserver主服级联】读取候选失败，跳过本轮级联：{type(exc).__name__}')
+            return
+        for a in candidates:
+            if a.embyid in duplicates:
+                continue
             async with get_user_lock(a.tg):
                 current = xacc_get(xc.id, a.tg)
                 if not current or current.embyid != a.embyid or (current.pool or POOL_MAIN) != POOL_MAIN:
