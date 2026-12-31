@@ -80,13 +80,6 @@ def fulfill_backoff(attempts: int) -> timedelta:
     return timedelta(seconds=min(seconds, FULFILL_BACKOFF_MAX_SECONDS))
 
 
-def _fulfill_due(order: PayOrder, now: datetime) -> bool:
-    attempts = order.fulfill_attempts or 0
-    if attempts == 0 or order.last_fulfill_at is None:
-        return True
-    return now - order.last_fulfill_at >= fulfill_backoff(attempts) - _grace()
-
-
 def gave_up_text(order: PayOrder) -> str:
     if order.action == ACTION_REGISTER:
         return (f"⚠️ 你的注册订单已付款，但还没有创建账户\n订单号：`{order.out_trade_no}`\n"
@@ -140,8 +133,10 @@ async def reconcile_once(gateway: Optional[PaymentGateway] = None, now: Optional
 
 async def _retry_unfulfilled(now: datetime, clock, started: float, stats: ReconcileStats) -> None:
     paid_before = now - timedelta(seconds=FULFILL_RETRY_AFTER_SECONDS)
-    orders = await asyncio.to_thread(sql_pay_order.get_unfulfilled_paid_orders, paid_before, MAX_FULFILL_ATTEMPTS)
-    for order in [o for o in orders if _fulfill_due(o, now)][:MAX_FULFILL_PER_RUN]:
+    retry_before = [now - fulfill_backoff(n) + _grace() for n in range(1, MAX_FULFILL_ATTEMPTS)]
+    orders = await asyncio.to_thread(sql_pay_order.get_unfulfilled_paid_orders, paid_before,
+                                     retry_before, MAX_FULFILL_PER_RUN)
+    for order in orders:
         if clock() - started > MAX_RUN_SECONDS:
             stats.truncated = True
             return

@@ -235,3 +235,34 @@ def test_policy_retry_does_not_enable_replaced_or_disabled_account(db, pay, gate
     run(reconcile.reconcile_once(gateway=gateway, now=datetime.now() + timedelta(minutes=3)))
     assert not fulfiller and get_user(306).ex == before
     assert db.order.get_order(order.out_trade_no).manual_reason
+
+
+def test_reconcile_backoff_rows_do_not_hide_due_orders(db, pay, gateway):
+    from bot.sql_helper import Session
+    from bot.sql_helper.sql_pay import PayOrder
+
+    now = datetime.now().replace(microsecond=0)
+
+    def make_order(i, attempts, last, age):
+        return PayOrder(out_trade_no=f"queue-{i}", tg=i, product_id=1, product_name="test",
+                        product_kind="register", action="register", days=1, amount=1, status="paid",
+                        paid_at=now - timedelta(hours=age), fulfill_attempts=attempts,
+                        last_fulfill_at=last)
+
+    with Session.begin() as session:
+        for i in range(200):
+            session.add(make_order(i, 6, now - timedelta(minutes=10), 5))
+        session.add(make_order(200, 1, now - timedelta(minutes=5), 3))
+        session.add(make_order(201, 0, None, 2))
+    tried = []
+
+    async def remind(order):
+        tried.append(order.tg)
+        return service.FULFILL_AWAITING_INPUT
+
+    previous = service.set_fulfiller(remind)
+    try:
+        stats = run(reconcile.reconcile_once(gateway=gateway, now=now))
+    finally:
+        service.set_fulfiller(previous)
+    assert tried == [200, 201] and stats.fulfill_reminded == 2

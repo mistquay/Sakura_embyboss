@@ -327,11 +327,15 @@ def set_manual(out_trade_no: str, reason: str) -> bool:
 
 # ---------- 补偿重试 ----------
 
-def get_unfulfilled_paid_orders(paid_before: datetime, max_attempts: int, limit: int = 200) -> List[PayOrder]:
+def get_unfulfilled_paid_orders(paid_before: datetime, retry_before: Sequence[datetime], limit: int) -> List[PayOrder]:
+    """先按重试次数筛掉仍在退避的订单，再限量，避免老订单占满每一轮。"""
+    due = or_(PayOrder.fulfill_attempts == 0, PayOrder.last_fulfill_at.is_(None),
+              *(and_(PayOrder.fulfill_attempts == n, PayOrder.last_fulfill_at <= cutoff)
+                for n, cutoff in enumerate(retry_before, 1)))
     with Session() as session:
         return (session.query(PayOrder)
                 .filter(PayOrder.status == STATUS_PAID, PayOrder.paid_at <= paid_before,
-                        PayOrder.manual_reason.is_(None), PayOrder.fulfill_attempts < max_attempts)
+                        PayOrder.manual_reason.is_(None), PayOrder.fulfill_attempts <= len(retry_before), due)
                 .order_by(PayOrder.paid_at)
                 .limit(limit)
                 .all())
