@@ -20,6 +20,7 @@ engine = create_engine(
     echo_pool=False,
     hide_parameters=True,  # SQL 异常信息不附带账号、兑换码和支付参数
     pool_size=16,
+    pool_pre_ping=True,  # 空闲连接可能在回收期限前已被数据库或网络断开
     pool_recycle=60 * 30,
     connect_args={"init_command": "SET NAMES utf8mb4"},
 )
