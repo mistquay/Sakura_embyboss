@@ -1,0 +1,74 @@
+"""数据库已经提交，连接在客户端收到确认前断开。"""
+import sys
+from datetime import datetime, timedelta
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from sqlalchemy import event
+
+import bot
+from bot.payments import fulfill
+from bot.sql_helper import Session, sql_xserver as xs
+from conftest import add_user, get_user, run
+from test_cleanup import jobs
+from test_pay_fulfill import paid_order
+
+
+@pytest.fixture
+def queue(jobs, monkeypatch):
+    monkeypatch.setattr(bot, "emby_line", "", raising=False)
+    bot.schedall.check_ex = True
+    monkeypatch.setitem(sys.modules, "bot.func_helper.fix_bottons", NS(re_create_ikb=None))
+    monkeypatch.setattr(fulfill, "announce_paid_register", AsyncMock())
+    rq = jobs.load("func_helper/register_queue")
+    rq.editMessage = AsyncMock(return_value=True)
+    rq.tem_adduser = Mock()
+    rq.emby.emby_create = AsyncMock(return_value=("created", "", datetime.now() + timedelta(days=30)))
+    return rq
+
+
+@pytest.mark.parametrize("paid", [True, False])
+@pytest.mark.parametrize("failure", ["before", "after", "unknown"])
+def test_commit_disconnect(queue, db, pay, gateway, monkeypatch, paid, failure):
+    if paid:
+        order = paid_order(db, gateway, 310, "register").out_trade_no
+    else:
+        add_user(310)
+        order = None
+    original = Session.class_.commit
+
+    def disconnect(session):
+        if failure != "before":
+            original(session)
+        if failure == "unknown":
+            queue.sql_get_emby_by_tg = Mock(side_effect=ConnectionError)
+        raise ConnectionError
+
+    monkeypatch.setattr(Session.class_, "commit", disconnect)
+    job = queue.RegisterJob(310, "new", "", True, 30, object(), paid_order=order)
+    run(queue.RegisterQueueManager()._process_job(job))
+    if failure == "before":
+        queue.emby.emby_del.assert_awaited_once_with(emby_id="created")
+        assert not get_user(310).embyid
+    else:
+        assert get_user(310).embyid == "created"
+        queue.emby.emby_del.assert_not_awaited()
+        if failure == "after":
+            queue.tem_adduser.assert_called_once()
+    if paid:
+        assert db.order.get_order(order).status == ("paid" if failure == "before" else "fulfilled")
+
+
+def test_xserver_lost_commit_response(db):
+    def disconnect(session):
+        raise ConnectionError
+
+    assert xs.xacc_grant("s", 310, 3)
+    event.listen(Session, "after_commit", disconnect)
+    try:
+        ok = xs.xacc_open("s", 310, "created", "new", None, None, datetime.now(), xs.POOL_MAIN, 3)
+    finally:
+        event.remove(Session, "after_commit", disconnect)
+    assert xs.xacc_get("s", 310).embyid == "created"
+    assert ok

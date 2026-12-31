@@ -143,6 +143,20 @@ def group_notices():
 # ---------------- 资格矩阵 ----------------
 
 class EligibilityTests(unittest.TestCase):
+    def test_open_commit_unknown_preserves_remote_account_and_quota(self):
+        from unittest.mock import patch
+        setup_server()
+        add_main(603, embyid=None, lv="d")
+        sx.xacc_grant("test", 603, 8)
+        svc = FakeService()
+        patch_service(svc)
+        with patch.object(xp, "xacc_open", return_value=None):
+            ok, notice = open_account(FakeCall(603), "test", "t_one", None, "1", copied=False)
+        self.assertFalse(ok)
+        self.assertIn("管理员", notice)
+        self.assertEqual(svc.deleted, [])
+        self.assertEqual(sx.xquota_get("test").used_open, 1)
+
     def test_open_history_db_failure_keeps_grant_and_slot(self):
         from sqlalchemy import event
         for failure in ("read", "write"):

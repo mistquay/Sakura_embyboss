@@ -9,6 +9,7 @@ xserver（扩展服务器/体验服）数据层 —— 与原有 emby/emby2/Rcod
 - xserver_code:     体验服注册码（独立于 Rcode），前缀 XREG/XRNV 区分注册/续期。
 """
 from datetime import datetime, timedelta
+from typing import Optional
 
 from sqlalchemy import Column, String, DateTime, Integer, BigInteger, Index, or_
 
@@ -134,8 +135,8 @@ def xhist_has_opened(server_id: str, tg: int, *, raise_on_error=False) -> bool:
 
 
 def xacc_open(server_id: str, tg: int, embyid: str, name: str, pwd, pwd2, ex, pool: str,
-              grant_days: int) -> bool:
-    """远端建号成功后，账号、实际使用的资格和每人一次历史同生效或同回滚。"""
+              grant_days: int) -> Optional[bool]:
+    """账号、资格和历史一起提交。None 表示提交结果不明，禁止删号和退名额。"""
     try:
         with Session.begin() as session:
             row = session.get(XserverAccount, (server_id, tg), with_for_update=True)
@@ -153,8 +154,14 @@ def xacc_open(server_id: str, tg: int, embyid: str, name: str, pwd, pwd2, ex, po
             _mark_opened(session, server_id, tg, now)
         return True
     except Exception as exc:
-        LOGGER.error(f"【xserver】开号写入失败 {server_id}/{tg}: {type(exc).__name__}")
-        return False
+        LOGGER.warning(f"【xserver】开号写入异常 {server_id}/{tg}: {type(exc).__name__}")
+        try:
+            with Session() as session:
+                saved = session.get(XserverAccount, (server_id, tg), with_for_update=True)
+                return saved is not None and saved.embyid == embyid
+        except Exception:
+            LOGGER.error(f"【xserver】提交结果待人工核实，保留远端账户和名额 {server_id}/{tg} {embyid}")
+            return None
 
 
 # ---------------- quota（双池） ----------------

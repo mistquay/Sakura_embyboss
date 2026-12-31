@@ -18,6 +18,7 @@ import re
 import time
 from cacheout import Cache
 from datetime import datetime, timedelta
+from typing import Optional
 
 from pyrogram import filters
 from pyrogram.helpers import ikb
@@ -307,7 +308,7 @@ def _rollback_notice(kind: str, cost: int, days: int, rollback_ok: bool) -> str:
 
 
 def _write_account(sid: str, tg: int, eid, name, pwd, pwd2, ex, pool: str,
-                   channel: str = None, days: int = None, user=None) -> bool:
+                   channel: str = None, days: int = None, user=None) -> Optional[bool]:
     """把资格待用行转正，或新建账号行；均记录占用的名额池，并记开号历史"""
     grant_days = int(days) if channel == 'grant' else 0
     ok = xacc_open(sid, tg, eid, name, pwd, pwd2, ex, pool, grant_days)
@@ -427,8 +428,11 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
             return False, ('❌ 收编同名残留账号失败，请联系管理员' +
                            _rollback_notice(kind, cost, days, rollback_ok))
         await svc.emby_change_policy(eid, disable=False)
-        if not _write_account(sid, tg, eid, want_name, want_pwd, want_pwd2, ex, pool,
-                              channel=kind, days=days, user=call.from_user):
+        written = _write_account(sid, tg, eid, want_name, want_pwd, want_pwd2, ex, pool,
+                                 channel=kind, days=days, user=call.from_user)
+        if written is None:
+            return False, '⚠️ 账户状态待核实，请联系管理员。'
+        if not written:
             rollback_ok = await _rollback(tg, sid, cost, paid_iv, pool=pool)
             return False, ('❌ 数据库写入失败，请稍后重试。' +
                            _rollback_notice(kind, cost, days, rollback_ok))
@@ -447,8 +451,11 @@ async def _occupy_and_open(call, sid: str, want_name: str, want_pwd, want_pwd2: 
                        f'- ❔ 或 {xc.name} 服务器连接不通，会话已结束！**' +
                        _rollback_notice(kind, cost, days, rollback_ok))
     eid, pwd, ex = result
-    if not _write_account(sid, tg, eid, want_name, pwd, want_pwd2, ex, pool,
-                          channel=kind, days=days, user=call.from_user):
+    written = _write_account(sid, tg, eid, want_name, pwd, want_pwd2, ex, pool,
+                             channel=kind, days=days, user=call.from_user)
+    if written is None:
+        return False, '⚠️ 账户状态待核实，请联系管理员。'
+    if not written:
         rollback_ok = await _rollback(tg, sid, cost, paid_iv, embyid_created=eid, pool=pool)
         return False, ('❌ 数据库写入失败，请稍后重试。' +
                        _rollback_notice(kind, cost, days, rollback_ok))

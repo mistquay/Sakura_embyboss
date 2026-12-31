@@ -88,7 +88,7 @@ class RegisterQueueManager:
             try:
                 await self._process_job(job)
             except Exception as e:
-                LOGGER.exception(f"注册队列worker异常[{worker_index}]: {e}")
+                LOGGER.error(f"注册队列worker异常[{worker_index}]: {type(e).__name__}")
                 await self._safe_edit(job.status_message, "❌ 注册任务执行异常，请稍后重试。", re_create_ikb)
             finally:
                 async with self._lock:
@@ -162,8 +162,16 @@ class RegisterQueueManager:
                 )
 
             if not updated:
-                await self._rollback_created_account(job.user_id, eid, "创建后写入数据库失败")
-                return await self._safe_edit(job.status_message, "❌ 账户初始化失败，请稍后重试。")
+                # COMMIT 回包丢失时，先用新连接等原事务结束，再判断是否真的需要删号。
+                try:
+                    saved = sql_get_emby_by_tg(job.user_id, raise_on_error=True, for_update=True)
+                except Exception:
+                    LOGGER.error(f"注册提交结果待人工核实，保留远端账户 tg={job.user_id} emby_id={eid}")
+                    return await self._safe_edit(job.status_message, "⚠️ 账户状态待核实，请联系管理员。")
+                if not saved or saved.embyid != eid:
+                    await self._rollback_created_account(job.user_id, eid, "创建后写入数据库失败")
+                    return await self._safe_edit(job.status_message, "❌ 账户初始化失败，请稍后重试。")
+                ex = saved.ex
 
             tem_adduser()
 

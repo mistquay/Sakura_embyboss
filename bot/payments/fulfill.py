@@ -316,7 +316,7 @@ def complete_paid_register(out_trade_no: str, tg: int, embyid: str, name: str, p
                            ex: datetime) -> Tuple[bool, str, Optional[datetime]]:
     """
     注册队列建号成功后写库并完成订单（同一事务）。返回 (成功, 原因, 实际到期时间)。
-    原因：ok / order_changed / has_account / no_user / error。失败时调用方应删除刚建的 Emby 账号。
+    原因：ok / order_changed / has_account / no_user / error。失败时调用方需核实绑定再回滚。
     """
     with Session() as session:
         try:

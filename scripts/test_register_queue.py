@@ -66,7 +66,7 @@ class RegisterQueueTests(unittest.IsolatedAsyncioTestCase):
             self.messages.append(("send", text, buttons))
             return True
 
-        def fake_get_emby(tg):
+        def fake_get_emby(tg, **kwargs):
             return self.users.get(tg)
 
         def fake_update_emby(condition, **kwargs):
@@ -100,7 +100,7 @@ class RegisterQueueTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(rq, "editMessage", fake_edit),
             patch.object(rq, "sendMessage", fake_send),
-            patch.object(rq, "sql_get_emby", fake_get_emby),
+            patch.object(rq, "sql_get_emby_by_tg", fake_get_emby),
             patch.object(rq, "sql_update_emby", fake_update_emby),
             patch.object(rq, "tem_adduser", fake_tem_adduser),
             patch.object(rq, "emby", SimpleNamespace(emby_create=fake_emby_create, emby_del=fake_emby_del)),
@@ -237,7 +237,7 @@ class RegisterQueueTests(unittest.IsolatedAsyncioTestCase):
                     user.embyid = "existing-account"
             return user
 
-        with patch.object(rq, "sql_get_emby", changing_get_emby):
+        with patch.object(rq, "sql_get_emby_by_tg", changing_get_emby):
             await self.manager.ensure_started()
             ok, reason, position = await self.manager.enqueue(
                 rq.RegisterJob(user_id, "queue-user-rollback", "2468", False, 30, message)
