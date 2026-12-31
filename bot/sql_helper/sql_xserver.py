@@ -135,10 +135,15 @@ def xhist_has_opened(server_id: str, tg: int, *, raise_on_error=False) -> bool:
 
 
 def xacc_open(server_id: str, tg: int, embyid: str, name: str, pwd, pwd2, ex, pool: str,
-              grant_days: int) -> Optional[bool]:
-    """账号、资格和历史一起提交。None 表示提交结果不明，禁止删号和退名额。"""
+              grant_days: int, points_cost: int = 0) -> Optional[bool]:
+    """账号、积分、资格和历史一起提交。None 表示提交结果不明，禁止删号和退名额。"""
     try:
         with Session.begin() as session:
+            if points_cost:
+                from bot.sql_helper.sql_emby import Emby
+                main = session.get(Emby, tg, with_for_update=True)
+                if not main or (main.iv or 0) < points_cost:
+                    return False
             row = session.get(XserverAccount, (server_id, tg), with_for_update=True)
             if row is None:
                 if grant_days:
@@ -147,6 +152,8 @@ def xacc_open(server_id: str, tg: int, embyid: str, name: str, pwd, pwd2, ex, po
                 session.add(row)
             if row.embyid or (row.us or 0) < grant_days:
                 return False
+            if points_cost:
+                main.iv -= points_cost
             now = datetime.now()
             row.embyid, row.name, row.pwd, row.pwd2 = embyid, name, pwd, pwd2
             row.lv, row.cr, row.ex, row.pool = "b", now, ex, pool

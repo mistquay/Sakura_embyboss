@@ -60,6 +60,25 @@ def test_commit_disconnect(queue, db, pay, gateway, monkeypatch, paid, failure):
         assert db.order.get_order(order).status == ("paid" if failure == "before" else "fulfilled")
 
 
+@pytest.mark.parametrize("failure", ["before_commit", "after_commit"])
+def test_xserver_points_and_account_share_commit(db, failure):
+    def disconnect(session):
+        raise ConnectionError
+
+    add_user(310)
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    assert sql_update_emby(Emby.tg == 310, iv=125)
+    event.listen(Session, failure, disconnect)
+    try:
+        ok = xs.xacc_open("s", 310, "created", "new", None, None, datetime.now(),
+                          xs.POOL_OPEN, 0, points_cost=100)
+    finally:
+        event.remove(Session, failure, disconnect)
+    assert ok is (failure == "after_commit")
+    assert bool(xs.xacc_get("s", 310)) == ok
+    assert get_user(310).iv == (25 if ok else 125)
+
+
 def test_xserver_lost_commit_response(db):
     def disconnect(session):
         raise ConnectionError

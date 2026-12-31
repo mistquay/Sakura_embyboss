@@ -143,6 +143,67 @@ def group_notices():
 # ---------------- 资格矩阵 ----------------
 
 class EligibilityTests(unittest.TestCase):
+    def test_point_charge_waits_for_account_commit_and_checks_live_balance(self):
+        for balance in (75, 350):
+            with self.subTest(balance=balance):
+                setup_server()
+                add_main(604, iv=250, embyid=None, lv="d")
+                svc = FakeService()
+                patch_service(svc)
+                create = svc.emby_create_x
+                before = []
+
+                async def balance_change(**kwargs):
+                    before.append(se.sql_get_emby_by_tg(604).iv)
+                    se.sql_update_emby(se.Emby.tg == 604, iv=balance)
+                    return await create(**kwargs)
+
+                svc.emby_create_x = balance_change
+                ok, notice = open_account(FakeCall(604), "test", "t_one", None, "1", copied=False)
+                self.assertEqual(before, [250])
+                self.assertEqual(ok, balance >= 100)
+                self.assertEqual(se.sql_get_emby_by_tg(604).iv, balance - 100 if ok else balance)
+                self.assertEqual(sx.xquota_get("test").used_open, int(ok))
+                if not ok:
+                    self.assertEqual(svc.deleted, ["ID-t_one"])
+                    self.assertIsNone(sx.xacc_get("test", 604))
+                else:
+                    self.assertIn("350 → 250", notice)
+
+    def test_failed_policy_does_not_charge_for_account(self):
+        from unittest.mock import AsyncMock
+        setup_server()
+        add_main(605, iv=250, embyid=None, lv="d")
+        svc = FakeService()
+        svc.existing["t_one"] = "old"
+        svc.emby_change_policy = AsyncMock(return_value=False)
+        patch_service(svc)
+        ok, _ = open_account(FakeCall(605), "test", "t_one", None, "1", copied=False)
+        self.assertFalse(ok)
+        self.assertIsNone(sx.xacc_get("test", 605))
+        self.assertEqual(sx.xquota_get("test").used_open, 0)
+        self.assertEqual(se.sql_get_emby_by_tg(605).iv, 250)
+        self.assertEqual(svc.deleted, [])
+
+    def test_failed_open_rolls_back_on_original_service(self):
+        from unittest.mock import patch
+        setup_server()
+        add_main(606, iv=250, embyid=None, lv="d")
+        original, replacement = FakeService(), FakeService()
+        patch_service(original)
+        create = original.emby_create_x
+
+        async def switch_server(**kwargs):
+            patch_service(replacement)
+            return await create(**kwargs)
+
+        original.emby_create_x = switch_server
+        with patch.object(xp, "xacc_open", return_value=False):
+            ok, _ = open_account(FakeCall(606), "test", "t_one", None, "1", copied=False)
+        self.assertFalse(ok)
+        self.assertEqual(original.deleted, ["ID-t_one"])
+        self.assertEqual(replacement.deleted, [])
+
     def test_open_commit_unknown_preserves_remote_account_and_quota(self):
         from unittest.mock import patch
         setup_server()
