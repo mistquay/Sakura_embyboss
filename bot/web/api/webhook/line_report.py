@@ -61,7 +61,7 @@ def extract_host_port(url: str) -> Tuple[Optional[str], Optional[int]]:
         port = parsed.port
         return host, port
     except Exception as e:
-        LOGGER.error(f"解析URL失败: {url} - {str(e)}")
+        LOGGER.error(f"解析线路地址失败：{type(e).__name__}")
         return None, None
 
 

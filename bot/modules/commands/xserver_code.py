@@ -43,7 +43,7 @@ async def xs_redeem_code(msg, code: str) -> bool:
         if reg_used is None:
             return await _fail(msg, code, '⚠️ 注册码使用记录检查失败，请稍后重试。')
         if reg_used:
-            LOGGER.info(f'【xserver码】拒绝重复开号码 tg={tg} server={row.server_id} code={code}')
+            LOGGER.info(f'【xserver码】拒绝重复开号码 tg={tg} server={row.server_id}')
             await sendMessage(
                 msg,
                 f'🚫 你已经在 `{row.server_id}` 使用过一张体验服开号资格码，'
@@ -92,7 +92,7 @@ async def xs_redeem_code(msg, code: str) -> bool:
                 await sendMessage(msg, f'🎊 `{server_id}` 体验号已续期 {days} 天\n'
                                        f'新到期时间：{new_ex}')
         masked = code[:-7] + '░' * 7
-        LOGGER.info(f'【xserver码】{msg.from_user.first_name}[{tg}] 使用 {code}')
+        LOGGER.info(f'【xserver码】兑换成功 tg={tg} server={server_id}')
         try:  # TG 资料快照（管理员查人用），失败不影响兑换
             from bot.sql_helper.sql_tg_profile import record_user
             record_user(msg.from_user)
@@ -105,7 +105,7 @@ async def xs_redeem_code(msg, code: str) -> bool:
 
 async def _credit_failed(msg, code: str, tg: int) -> bool:
     restored = xcode_restore(code, tg)
-    LOGGER.error(f'【xserver码】入账失败 {code} -> tg={tg}, restored={restored}')
+    LOGGER.error(f'【xserver码】入账失败 tg={tg}, restored={restored}')
     text = ('⚠️ 体验服资格入账失败，注册码未消耗，请稍后重试。' if restored else
             '❌ 体验服资格入账失败且注册码状态回滚失败，请联系管理员处理。')
     await sendMessage(msg, text, timer=60)
@@ -113,6 +113,6 @@ async def _credit_failed(msg, code: str, tg: int) -> bool:
 
 
 async def _fail(msg, code, text):
-    LOGGER.info(f'【xserver码】无效尝试 {msg.from_user.id}: {code}')
+    LOGGER.info(f'【xserver码】无效尝试 tg={msg.from_user.id}')
     await sendMessage(msg, text, timer=60)
     return True

@@ -115,3 +115,25 @@ def test_api_schema_defaults_and_roundtrip():
     d = b.model_dump(mode="json")
     assert d["webhook_secret"] == SECRET and d["webhook_accept_bot_token"] is False
     assert API(**d) == b
+
+
+def test_unused_xserver_code_not_logged_on_rejection(db, caplog, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from bot.modules.commands import xserver_code
+    from conftest import run
+
+    monkeypatch.setattr(xserver_code, "sendMessage", AsyncMock())
+    msg = SimpleNamespace(from_user=SimpleNamespace(id=100))
+    value = "test-XREG_synthetic-input"
+    with caplog.at_level("INFO", logger="bot-test"):
+        assert run(xserver_code.xs_redeem_code(msg, value))
+    assert value not in caplog.text
+
+
+def test_database_failure_does_not_log_account_parameters(db, caplog):
+    from bot.sql_helper import sql_xserver
+    value = "synthetic-account-field"
+    assert sql_xserver.xacc_add("s", 12, "id", "acct", None, None, None)
+    assert not sql_xserver.xacc_add("s", 12, "id", "acct", value, value, None)
+    assert value not in caplog.text

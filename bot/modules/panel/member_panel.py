@@ -505,7 +505,7 @@ async def reset(_, call):
                     if await emby.emby_reset(emby_id=e.embyid, new_password=mima.text) is True:
                         await editMessage(call, f'🕶️ 操作完成！已为您重置密码为 `{mima.text}`。',
                                           buttons=back_members_ikb)
-                        LOGGER.info(f"【重置密码】：{call.from_user.id} 成功重置了密码为 {mima.text} ！")
+                        LOGGER.info(f"【重置密码】：{call.from_user.id} 已成功重置密码")
                     else:
                         await editMessage(call, '🫥 操作失败！请联系管理员。', buttons=back_members_ikb)
                         LOGGER.error(f"【重置密码】：{call.from_user.id} 重置密码失败 ！")

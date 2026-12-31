@@ -18,6 +18,7 @@ engine = create_engine(
     DATABASE_URL,
     echo=False,
     echo_pool=False,
+    hide_parameters=True,  # SQL 异常信息不附带账号、兑换码和支付参数
     pool_size=16,
     pool_recycle=60 * 30,
     connect_args={"init_command": "SET NAMES utf8mb4"},

@@ -256,7 +256,7 @@ def sql_update_emby(condition, **kwargs):
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(e)
+            LOGGER.error(f"更新账号记录失败：{type(e).__name__}")
             return False
 
 

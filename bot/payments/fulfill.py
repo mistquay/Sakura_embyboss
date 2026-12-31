@@ -102,7 +102,7 @@ def _renew_tx(out_trade_no: str) -> Tuple[str, Optional[RenewOutcome], Optional[
             return "done", outcome, user.embyid
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"续期开通异常 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}: {e}")
+            LOGGER.error(f"续期开通异常 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
             return "error", None, None
 
 
@@ -170,7 +170,7 @@ def _whitelist_tx(out_trade_no: str) -> Tuple[str, Optional[str]]:
             return "done", lv_before
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"白名单开通异常 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}: {e}")
+            LOGGER.error(f"白名单开通异常 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
             return "error", None
 
 
@@ -314,7 +314,7 @@ def complete_paid_register(out_trade_no: str, tg: int, embyid: str, name: str, p
             return True, "ok", ex_final
         except Exception as e:
             session.rollback()
-            LOGGER.error(f"付费注册写库失败 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}: {e}")
+            LOGGER.error(f"付费注册写库失败 out_trade_no={log_safe(out_trade_no)}: {type(e).__name__}")
             return False, "error", None
 
 

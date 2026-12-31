@@ -312,7 +312,7 @@ def xacc_add(server_id: str, tg: int, embyid: str, name: str, pwd: str, pwd2: st
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_add 失败 {server_id}/{tg}: {e}")
+            LOGGER.error(f"【xserver】acc_add 失败 {server_id}/{tg}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -330,7 +330,7 @@ def xacc_update(server_id: str, tg: int, **kwargs) -> bool:
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"【xserver】acc_update 失败 {server_id}/{tg}: {e}")
+            LOGGER.error(f"【xserver】acc_update 失败 {server_id}/{tg}: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -438,7 +438,7 @@ def xcode_add(code_list: list, server_id: str, tg: int, us: int, kind: str = 're
             session.commit()
             return True
         except Exception as e:
-            LOGGER.error(f"【xserver】code_add 失败: {e}")
+            LOGGER.error(f"【xserver】code_add 失败: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -448,7 +448,7 @@ def xcode_get(code: str):
         try:
             return session.query(XserverCode).filter(XserverCode.code == code).first()
         except Exception as e:
-            LOGGER.error(f"【xserver】code_get 失败: {e}")
+            LOGGER.error(f"【xserver】code_get 失败: {type(e).__name__}")
             return None
 
 
@@ -462,7 +462,7 @@ def xcode_reg_used_by(server_id: str, tg: int):
                 XserverCode.used == tg,
             ).first() is not None
         except Exception as e:
-            LOGGER.error(f"【xserver】code_reg_used 查询失败 {server_id}/{tg}: {e}")
+            LOGGER.error(f"【xserver】code_reg_used 查询失败 {server_id}/{tg}: {type(e).__name__}")
             return None
 
 
@@ -483,7 +483,7 @@ def xcode_redeem(code: str, tg: int):
             row = session.query(XserverCode).filter(XserverCode.code == code).first()
             return True, row.server_id, int(row.us or 0)
         except Exception as e:
-            LOGGER.error(f"【xserver】code_redeem 失败: {e}")
+            LOGGER.error(f"【xserver】code_redeem 失败: {type(e).__name__}")
             session.rollback()
             return False, None, 0
 
@@ -499,7 +499,7 @@ def xcode_restore(code: str, tg: int) -> bool:
             session.commit()
             return cnt == 1
         except Exception as e:
-            LOGGER.error(f"【xserver】code_restore 失败: {e}")
+            LOGGER.error(f"【xserver】code_restore 失败: {type(e).__name__}")
             session.rollback()
             return False
 
@@ -512,7 +512,7 @@ def xcode_unused_of(server_id: str, kind: str = 'reg'):
                 XserverCode.kind == kind,
                 XserverCode.used.is_(None)).count()
         except Exception as e:
-            LOGGER.error(f"【xserver】code_unused 统计失败: {e}")
+            LOGGER.error(f"【xserver】code_unused 统计失败: {type(e).__name__}")
             return 0
 
 
@@ -535,7 +535,7 @@ def xcode_days_of(server_id: str, kind: str, is_used):
                 XserverCode.us).distinct().order_by(XserverCode.us.asc()).all()
             return [int(days or 0) for (days,) in rows]
         except Exception as e:
-            LOGGER.error(f"【xserver】code_days 查询失败 {server_id}/{kind}: {e}")
+            LOGGER.error(f"【xserver】code_days 查询失败 {server_id}/{kind}: {type(e).__name__}")
             return []
 
 
@@ -553,5 +553,5 @@ def xcode_list(server_id: str, kind: str, is_used,
             rows = query.offset(max(0, page) * page_size).limit(page_size).all()
             return rows, total
         except Exception as e:
-            LOGGER.error(f"【xserver】code_list 查询失败 {server_id}/{kind}/{is_used}: {e}")
+            LOGGER.error(f"【xserver】code_list 查询失败 {server_id}/{kind}/{is_used}: {type(e).__name__}")
             return [], 0

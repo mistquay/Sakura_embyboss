@@ -141,7 +141,7 @@ async def rgs_code(_, msg, register_code):
         wh_text = random.choice(Yulv.load_yulv().wh_msg)
         await sendMessage(msg, f'**{wh_text}**\n\n🎉 恭喜 {user_link} 获得 {issuer_name} 签出的白名单.')
         await sendMessage(msg, f'· 🔑 白名单码激活 - {user_link} [{msg.from_user.id}] 使用了 {masked}', send=True)
-        LOGGER.info(f"【白名单码】：{msg.from_user.first_name}[{msg.from_user.id}] 激活白名单，码：{register_code}")
+        LOGGER.info(f"【白名单码】tg={msg.from_user.id} 已激活白名单")
         return
 
     if _open.stat:
@@ -201,7 +201,7 @@ async def rgs_code(_, msg, register_code):
                 f'· 🎟️ 续期码使用 - [{msg.from_user.first_name}](tg://user?id={msg.chat.id}) [{msg.from_user.id}] 使用了 {new_code}\n· 📅 实时到期 - {ex_new}',
                 send=True,
             )
-            LOGGER.info(f"【续期码】：{msg.from_user.first_name}[{msg.chat.id}] 使用了 {register_code}，到期时间：{ex_new}")
+            LOGGER.info(f"【续期码】tg={msg.from_user.id} 到期时间：{ex_new}")
             return
 
         if is_renew_code(register_code):
@@ -241,7 +241,7 @@ async def rgs_code(_, msg, register_code):
             f'· 🎟️ 注册码使用 - [{msg.from_user.first_name}](tg://user?id={msg.chat.id}) [{msg.from_user.id}] 使用了 {new_code}',
             send=True,
         )
-        LOGGER.info(f"【注册码】：{msg.from_user.first_name}[{msg.chat.id}] 使用了 {register_code} - {us1}")
+        LOGGER.info(f"【注册码】tg={msg.from_user.id} 资格天数：{us1}")
 
 # @bot.on_message(filters.regex('exchange') & filters.private & user_in_group_on_filter)
 # async def exchange_buttons(_, call):

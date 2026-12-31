@@ -163,6 +163,20 @@ def _verify_delme(env, uid, pwd2="1234"):
 
 # ---------- 自助删号 ----------
 
+def test_reset_does_not_log_input(env, caplog, monkeypatch):
+    from unittest.mock import AsyncMock
+    from bot.sql_helper.sql_emby import Emby, sql_update_emby
+    add_user(USER, embyid=UUID, lv="b")
+    env.ui.listen_text = "synthetic-form-input"
+    sql_update_emby(Emby.tg == USER, pwd2=env.ui.listen_text)
+    reset = AsyncMock(return_value=True)
+    monkeypatch.setattr(env.emby, "emby_reset", reset, raising=False)
+    with caplog.at_level("INFO", logger="bot-test"):
+        assert click(env, USER, "reset") == "reset"
+    reset.assert_awaited_once()
+    assert env.ui.listen_text not in caplog.text
+
+
 def test_self_delete_uses_full_uuid_from_db(env):
     add_user(USER, embyid=UUID, lv="b")
     from bot.sql_helper.sql_emby import Emby, sql_update_emby
